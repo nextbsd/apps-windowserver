@@ -78,6 +78,10 @@
 	<true/>
 	<key>HardwareCursor</key>
 	<true/>
+	<!-- NVIDIA (nvidia-drm) gets the software cursor: its cursor plane
+	     shows nothing. True to try the hardware cursor there anyway. -->
+	<key>HardwareCursorOnNVIDIA</key>
+	<false/>
 	<key>BackgroundColor</key>
 	<string>000000</string>
 	<!-- Minimized windows become tiles along the bottom of the screen:

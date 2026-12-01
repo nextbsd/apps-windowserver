@@ -73,6 +73,7 @@ static const struct ckey keys[] = {
 	B("NaturalScrolling", natural_scrolling, CONFIG_LIVE),
 	B("AllowTerminate", allow_terminate, 0),
 	B("HardwareCursor", hardware_cursor, 0),
+	B("HardwareCursorOnNVIDIA", hardware_cursor_nvidia, 0),
 	{ "BackgroundColor", C_COLOR, offsetof(struct ws_config, background),
 	  sizeof(uint32_t), 0 },
 	S("DRMDevice", drm_device, 0),

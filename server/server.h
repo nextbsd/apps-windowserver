@@ -87,6 +87,7 @@ struct ws_config {
 	bool	natural_scrolling;
 	bool	allow_terminate;	/* Ctrl+Alt+Backspace quits */
 	bool	hardware_cursor;
+	bool	hardware_cursor_nvidia;	/* also on nvidia-drm (default off) */
 	uint32_t background;		/* 0xRRGGBB */
 	char	drm_device[64];		/* "" = first card with a display */
 	char	renderer[16];		/* pixman, gles2 or auto (E38) */
