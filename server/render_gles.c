@@ -2063,18 +2063,25 @@ drm_format(uint32_t ws_format)
 	    DRM_FORMAT_ARGB8888;
 }
 
-/* The render node, and the modifiers EGL imports for both formats, the
-   GPU's own (tiled) ones before LINEAR. */
+/*
+ * The render node, and the modifiers EGL imports for both formats, the
+ * GPU's own (tiled) ones before LINEAR. The reply has room for
+ * WS_MAX_DMABUF_FORMATS pairs, so the formats take turns: NVIDIA lists a
+ * dozen tiled modifiers per format, and filling the list with ARGB8888's
+ * left XRGB8888 (every opaque X window) with none, so no client could
+ * allocate one. LINEAR only when EGL can render to it (NVIDIA: external
+ * only), or when a format has no modifier at all.
+ */
 static int
 gles_dmabuf_formats(struct ws_server *srv, ws_reply_t *r)
 {
 	PFNEGLQUERYDMABUFMODIFIERSEXTPROC query;
 	static const uint32_t fmts[] = { WS_FORMAT_ARGB8888,
 	    WS_FORMAT_XRGB8888 };
-	EGLuint64KHR mods[32];
-	EGLBoolean ext_only[32];
-	EGLint n;
-	int f, i, pass;
+	EGLuint64KHR mods[2][32];
+	EGLBoolean ext_only[2][32];
+	EGLint n[2];
+	int f, i[2] = { 0, 0 }, pass, added;
 	uint32_t k = 0;
 
 	(void)srv;
@@ -2084,28 +2091,42 @@ gles_dmabuf_formats(struct ws_server *srv, ws_reply_t *r)
 	    sizeof(r->u.dmabuf.render_node));
 	query = (PFNEGLQUERYDMABUFMODIFIERSEXTPROC)
 	    eglGetProcAddress("eglQueryDmaBufModifiersEXT");
-	for (pass = 0; pass < 2; pass++)	/* tiled, then LINEAR */
-		for (f = 0; f < 2; f++) {
-			n = 0;
-			if (query == NULL || !query(gl.dpy, drm_format(fmts[f]),
-			    32, mods, ext_only, &n))
-				n = 0;
-			for (i = 0; i < n; i++) {
-				if (ext_only[i] ||
-				    (mods[i] == DRM_FORMAT_MOD_LINEAR) != pass)
+	for (f = 0; f < 2; f++) {
+		n[f] = 0;
+		if (query == NULL || !query(gl.dpy, drm_format(fmts[f]), 32,
+		    mods[f], ext_only[f], &n[f]))
+			n[f] = 0;
+	}
+	for (pass = 0; pass < 2; pass++) {	/* tiled, then LINEAR */
+		i[0] = i[1] = 0;
+		do {
+			added = 0;
+			for (f = 0; f < 2; f++) {
+				/* the next usable modifier of this format */
+				for (; i[f] < n[f]; i[f]++)
+					if (!ext_only[f][i[f]] &&
+					    (mods[f][i[f]] ==
+					    DRM_FORMAT_MOD_LINEAR) == pass)
+						break;
+				if (i[f] >= n[f])
 					continue;
 				if (k == WS_MAX_DMABUF_FORMATS)
 					goto done;
 				r->u.dmabuf.formats[k].format = fmts[f];
-				r->u.dmabuf.formats[k].modifier = mods[i];
-				k++;
-			}
-			if (n == 0 && pass == 1 && k < WS_MAX_DMABUF_FORMATS) {
-				r->u.dmabuf.formats[k].format = fmts[f];
 				r->u.dmabuf.formats[k].modifier =
-				    DRM_FORMAT_MOD_LINEAR;
+				    mods[f][i[f]];
 				k++;
+				i[f]++;
+				added = 1;
 			}
+		} while (added);
+	}
+	/* a format EGL lists nothing for: LINEAR, as before */
+	for (f = 0; f < 2; f++)
+		if (n[f] == 0 && k < WS_MAX_DMABUF_FORMATS) {
+			r->u.dmabuf.formats[k].format = fmts[f];
+			r->u.dmabuf.formats[k].modifier = DRM_FORMAT_MOD_LINEAR;
+			k++;
 		}
 done:
 	r->u.dmabuf.count = k;
