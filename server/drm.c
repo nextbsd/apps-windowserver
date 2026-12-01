@@ -592,6 +592,25 @@ cursor_buffer_free(struct drm_output *o)
 	o->cursor_ok = false;
 }
 
+/*
+ * Is the card driven by NVIDIA's nvidia-drm? Its cursor plane accepts the
+ * image and position (legacy or atomic, dumb or GBM, linear) and shows
+ * nothing, as other compositors on FreeBSD find (WLR_NO_HARDWARE_CURSORS,
+ * KWIN_FORCE_SW_CURSOR).
+ */
+static bool
+drm_is_nvidia(void)
+{
+	drmVersionPtr v = drmGetVersion(drm.fd);
+	bool nv;
+
+	if (v == NULL)
+		return false;
+	nv = v->name != NULL && strcmp(v->name, "nvidia-drm") == 0;
+	drmFreeVersion(v);
+	return nv;
+}
+
 static void
 cursor_buffer_make(struct drm_output *o)
 {
@@ -1305,7 +1324,12 @@ drm_open(struct ws_server *srv)
 		ws_err("%s: no dumb buffer support", drm.path);
 		goto fail;
 	}
-	if (srv->cfg.hardware_cursor) {
+	if (srv->cfg.hardware_cursor && drm_is_nvidia() &&
+	    !srv->cfg.hardware_cursor_nvidia)
+		ws_info("hardware cursor: off on nvidia-drm, whose cursor plane "
+		    "takes the image and position but shows nothing; software "
+		    "cursor (HardwareCursorOnNVIDIA to try it)");
+	else if (srv->cfg.hardware_cursor) {
 		drmGetCap(drm.fd, DRM_CAP_CURSOR_WIDTH, &w);
 		drmGetCap(drm.fd, DRM_CAP_CURSOR_HEIGHT, &h);
 		if (w == 0 || h == 0 || w > 256 || h > 256)
