@@ -205,6 +205,45 @@ read_modes(drmModeConnector *conn, struct ws_display *d)
 	}
 }
 
+/* Does the connector have an EDID: is something that answers plugged in? */
+static bool
+connector_has_edid(int fd, uint32_t connector_id)
+{
+	drmModeObjectProperties *props;
+	drmModePropertyRes *pr;
+	drmModePropertyBlobRes *blob;
+	bool has = false;
+	uint32_t k;
+
+	props = drmModeObjectGetProperties(fd, connector_id,
+	    DRM_MODE_OBJECT_CONNECTOR);
+	for (k = 0; props != NULL && k < props->count_props && !has; k++) {
+		pr = drmModeGetProperty(fd, props->props[k]);
+		if (pr == NULL)
+			continue;
+		if (strcmp(pr->name, "EDID") == 0 &&
+		    props->prop_values[k] != 0 &&
+		    (blob = drmModeGetPropertyBlob(fd,
+		    (uint32_t)props->prop_values[k])) != NULL) {
+			has = blob->length > 0;
+			drmModeFreePropertyBlob(blob);
+		}
+		drmModeFreeProperty(pr);
+	}
+	if (props != NULL)
+		drmModeFreeObjectProperties(props);
+	return has;
+}
+
+/* A panel that is part of the machine: it is there whatever it says. */
+static bool
+connector_builtin(const drmModeConnector *conn)
+{
+	return conn->connector_type == DRM_MODE_CONNECTOR_eDP ||
+	    conn->connector_type == DRM_MODE_CONNECTOR_LVDS ||
+	    conn->connector_type == DRM_MODE_CONNECTOR_DSI;
+}
+
 /* A new display for a connected connector. */
 static struct ws_display *
 display_for(struct ws_server *srv, drmModeConnector *conn)
@@ -228,9 +267,7 @@ display_for(struct ws_server *srv, drmModeConnector *conn)
 	snprintf(d->connector, sizeof(d->connector), "%s-%u",
 	    connector_type_name(conn->connector_type),
 	    conn->connector_type_id);
-	d->builtin = conn->connector_type == DRM_MODE_CONNECTOR_eDP ||
-	    conn->connector_type == DRM_MODE_CONNECTOR_LVDS ||
-	    conn->connector_type == DRM_MODE_CONNECTOR_DSI;
+	d->builtin = connector_builtin(conn);
 	d->mm_width = conn->mmWidth;
 	d->mm_height = conn->mmHeight;
 	read_edid(drm.fd, conn->connector_id, d);
@@ -266,20 +303,38 @@ display_for(struct ws_server *srv, drmModeConnector *conn)
  * displays whose connector went away removed. Returns whether anything
  * changed. probe: ask the driver to detect again (slow on some), else
  * take what it last knew.
+ *
+ * An output that says it is connected but has no EDID is left out while
+ * another output has one (nextbsd/nextbsd#855, #856). A driver that can't
+ * sense hotplug reports such an output connected with nothing plugged in
+ * (the Raspberry Pi 5's HDMI-A-1, vc4's force_hotplug); as a display it
+ * became the main one, and the login window, the menu and new windows went
+ * to a screen nobody could see. Alone, it is still used: a monitor whose
+ * EDID can't be read must not leave the machine with no display. A
+ * built-in panel always counts.
  */
 static bool
 probe(struct ws_server *srv, bool force_probe)
 {
 	drmModeRes *res;
-	drmModeConnector *conn;
+	drmModeConnector *conn, **conns;
 	struct ws_display *d;
-	bool seen[WS_MAX_DISPLAYS], changed = false;
+	bool seen[WS_MAX_DISPLAYS], changed = false, any_edid = false;
+	bool *usable;
 	unsigned i;
 	int c;
 
 	res = drmModeGetResources(drm.fd);
 	if (res == NULL)
 		return false;
+	conns = calloc((size_t)res->count_connectors + 1, sizeof(*conns));
+	usable = calloc((size_t)res->count_connectors + 1, sizeof(*usable));
+	if (conns == NULL || usable == NULL) {
+		free(conns);
+		free(usable);
+		drmModeFreeResources(res);
+		return false;
+	}
 	memset(seen, 0, sizeof(seen));
 	drm.nseen = 0;
 	for (c = 0; c < res->count_connectors; c++) {
@@ -293,7 +348,6 @@ probe(struct ws_server *srv, bool force_probe)
 			drm.seen[drm.nseen].connection = conn->connection;
 			drm.nseen++;
 		}
-		d = display_of_connector(srv, conn->connector_id);
 		if (conn->connection == DRM_MODE_CONNECTED &&
 		    conn->count_modes == 0 && !force_probe) {
 			/* connected, but its modes aren't known yet */
@@ -302,8 +356,28 @@ probe(struct ws_server *srv, bool force_probe)
 			if (conn == NULL)
 				continue;
 		}
-		if (conn->connection == DRM_MODE_CONNECTED &&
-		    conn->count_modes > 0) {
+		conns[c] = conn;
+		usable[c] = conn->connection == DRM_MODE_CONNECTED &&
+		    conn->count_modes > 0;
+		if (usable[c] && connector_has_edid(drm.fd,
+		    conn->connector_id))
+			any_edid = true;
+	}
+	for (c = 0; c < res->count_connectors; c++) {
+		conn = conns[c];
+		if (conn == NULL)
+			continue;
+		if (usable[c] && any_edid && !connector_builtin(conn) &&
+		    !connector_has_edid(drm.fd, conn->connector_id)) {
+			if (display_of_connector(srv, conn->connector_id) ==
+			    NULL)
+				ws_info("connector %u says connected but has "
+				    "no EDID: left out while another display "
+				    "has one", conn->connector_id);
+			usable[c] = false;
+		}
+		d = display_of_connector(srv, conn->connector_id);
+		if (usable[c]) {
 			if (d == NULL) {
 				d = display_for(srv, conn);
 				changed = changed || d != NULL;
@@ -311,13 +385,14 @@ probe(struct ws_server *srv, bool force_probe)
 				read_modes(conn, d);
 			}
 		}
-		if (d != NULL && conn->connection == DRM_MODE_CONNECTED &&
-		    conn->count_modes > 0)
+		if (d != NULL && usable[c])
 			for (i = 0; i < srv->ndisplays; i++)
 				if (srv->displays[i] == d)
 					seen[i] = true;
 		drmModeFreeConnector(conn);
 	}
+	free(conns);
+	free(usable);
 	drmModeFreeResources(res);
 	/* the ones that went */
 	for (i = srv->ndisplays; i-- > 0;) {
