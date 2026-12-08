@@ -428,7 +428,8 @@ app_activate(struct ws_server *srv, struct ws_client *c, struct ws_window *key)
 
 /*
  * App c gives up being active (it asked, quit, or crashed). The app
- * owning the topmost normal-or-higher window of another app takes over.
+ * owning the topmost normal-or-higher window of another app takes over,
+ * or the desktop's app when there is no such window.
  */
 void
 app_deactivate(struct ws_server *srv, struct ws_client *c)
@@ -453,6 +454,23 @@ app_deactivate(struct ws_server *srv, struct ws_client *c)
 			break;
 		}
 	}
+	if (next == NULL) {
+		/* No other app has a normal window: the desktop's app takes
+		   over (the topmost window below the normal level, which is
+		   Workspace's desktop), so there is a menu when the last
+		   window closes (nextbsd/nextbsd#870). */
+		for (w = srv->stack_top; w != NULL; w = w->below) {
+			if (w->tile_for != NULL || menubar_managed(w))
+				continue;
+			if (w->owner->app != c && !w->owner->dead &&
+			    (w->owner->flags & WS_CONNECT_TOOL) == 0 &&
+			    !dock_owns_app(srv, w->owner->app) &&
+			    w->level < WS_LEVEL_NORMAL) {
+				next = w->owner->app;
+				break;
+			}
+		}
+	}
 	if (c->dead) {
 		/* no events to a dead client */
 		srv->active = NULL;
@@ -461,7 +479,8 @@ app_deactivate(struct ws_server *srv, struct ws_client *c)
 			app_activate(srv, next, NULL);
 		return;
 	}
-	/* With next == NULL this still tells c, and leaves no active app. */
+	/* With next == NULL (no desktop either) this still tells c, and
+	   leaves no active app. */
 	app_activate(srv, next, NULL);
 }
 
