@@ -83,6 +83,7 @@ struct ws_config {
 	char	mouse_accel_profile[16]; /* adaptive or flat (not touchpads) */
 	bool	left_handed;		/* buttons swapped */
 	double	scroll_speed;		/* scroll distance multiplier */
+	int	double_click_time;	/* ms between clicks of a double-click */
 	bool	momentum_scrolling;
 	bool	natural_scrolling;
 	bool	allow_terminate;	/* Ctrl+Alt+Backspace quits */

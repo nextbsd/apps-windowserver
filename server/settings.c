@@ -219,6 +219,9 @@ value_ok(const struct ws_config *cfg, const char *key)
 		return in_range(cfg->trackpad_speed, -1, 1, true);
 	if (strcmp(key, "MouseSpeed") == 0)
 		return in_range(cfg->mouse_speed, -1, 1, true);
+	if (strcmp(key, "DoubleClickTime") == 0)
+		return cfg->double_click_time >= 100 &&
+		    cfg->double_click_time <= 5000;
 	if (strcmp(key, "ScrollSpeed") == 0)
 		return in_range(cfg->scroll_speed, 0.05, 20, false);
 	if (strcmp(key, "WindowMode") == 0)

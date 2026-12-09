@@ -143,6 +143,10 @@ refused "Operation not permitted" "a server-only key (DRMDevice)" -- \
     settings set DRMDevice /dev/dri/card9
 refused "Invalid argument" "an unknown key" -- settings set NoSuchKey 1
 refused "Invalid argument" "PointerSpeed 3" -- settings set PointerSpeed 3
+refused "Invalid argument" "DoubleClickTime 20" -- settings set DoubleClickTime 20
+expect_setting DoubleClickTime 500 "DoubleClickTime defaults to half a second"
+"$B/wsctl" settings set DoubleClickTime 800 && expect_setting DoubleClickTime 800 "DoubleClickTime set" ||
+    fail "DoubleClickTime 800"
 refused "Invalid argument" "a layout XKB doesn't know" -- \
     settings set KeyboardLayout nosuchlayout
 refused "Invalid argument" "five layouts" -- \
