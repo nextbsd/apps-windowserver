@@ -69,6 +69,7 @@ static const struct ckey keys[] = {
 	S("MouseAccelProfile", mouse_accel_profile, CONFIG_DEVICE),
 	B("LeftHanded", left_handed, CONFIG_DEVICE),
 	R("ScrollSpeed", scroll_speed, CONFIG_LIVE),
+	I("DoubleClickTime", double_click_time, CONFIG_LIVE),
 	B("MomentumScrolling", momentum_scrolling, CONFIG_LIVE),
 	B("NaturalScrolling", natural_scrolling, CONFIG_LIVE),
 	B("AllowTerminate", allow_terminate, 0),
@@ -143,6 +144,7 @@ config_defaults(struct ws_config *cfg)
 	strlcpy(cfg->keyboard_layout_shortcut, "None",
 	    sizeof(cfg->keyboard_layout_shortcut));
 	cfg->scroll_speed = 1.0;
+	cfg->double_click_time = 500;
 	cfg->momentum_scrolling = true;
 	cfg->natural_scrolling = false;
 	cfg->allow_terminate = true;

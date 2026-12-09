@@ -1373,7 +1373,7 @@ typedef struct ws_req_capture_revoke {	/* CAPTURE_REVOKE */
  * Larger sets go in several requests; only the first says REPLACE.
  *
  * What a change does:
- *   - ScrollSpeed, NaturalScrolling, MomentumScrolling, ClickThrough,
+ *   - DoubleClickTime, ScrollSpeed, NaturalScrolling, MomentumScrolling, ClickThrough,
  *     RaiseOnClick, ReduceMotion, StartKeyShowsOverview: used from the
  *     next event on.
  *   - PointerSpeed, TrackpadSpeed, MouseSpeed, MouseAccelProfile,

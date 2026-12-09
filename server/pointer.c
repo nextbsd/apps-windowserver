@@ -19,7 +19,6 @@
 
 #include "server.h"
 
-#define DOUBLE_CLICK_USEC	500000u
 #define DOUBLE_CLICK_DIST	4.0
 
 /*
@@ -290,7 +289,8 @@ click_count(struct ws_server *srv, uint32_t button)
 	uint64_t now = ws_now_usec();
 
 	if (button == srv->last_click_button &&
-	    now - srv->last_click_usec < DOUBLE_CLICK_USEC &&
+	    now - srv->last_click_usec <
+	    (uint64_t)srv->cfg.double_click_time * 1000 &&
 	    fabs(srv->ptr_x - srv->last_click_x) <= DOUBLE_CLICK_DIST &&
 	    fabs(srv->ptr_y - srv->last_click_y) <= DOUBLE_CLICK_DIST)
 		srv->click_count++;

@@ -73,6 +73,9 @@
 	<false/>
 	<key>ScrollSpeed</key>
 	<real>1</real>
+	<!-- milliseconds between the clicks of a double-click -->
+	<key>DoubleClickTime</key>
+	<integer>500</integer>
 	<!-- Ctrl+Alt+Backspace stops the server (development) -->
 	<key>AllowTerminate</key>
 	<true/>
