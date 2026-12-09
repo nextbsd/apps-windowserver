@@ -244,6 +244,27 @@ connector_builtin(const drmModeConnector *conn)
 	    conn->connector_type == DRM_MODE_CONNECTOR_DSI;
 }
 
+/*
+ * Can the driver tell which of its outputs has a monitor? The Raspberry
+ * Pi 5's (vc4) can't: hotplug sensing reads nothing on that board, so the
+ * driver is told to call its HDMI outputs connected (force_hotplug), and
+ * the firmware hands the one monitor's EDID to whichever is asked. One
+ * monitor then shows as two displays, the same on both (display.c makes
+ * the second a mirror of the first, so the monitor works in either port).
+ */
+static bool
+drm_senses_hotplug(void)
+{
+	drmVersionPtr v = drmGetVersion(drm.fd);
+	bool senses;
+
+	if (v == NULL)
+		return true;
+	senses = v->name == NULL || strcmp(v->name, "vc4") != 0;
+	drmFreeVersion(v);
+	return senses;
+}
+
 /* A new display for a connected connector. */
 static struct ws_display *
 display_for(struct ws_server *srv, drmModeConnector *conn)
@@ -268,6 +289,7 @@ display_for(struct ws_server *srv, drmModeConnector *conn)
 	    connector_type_name(conn->connector_type),
 	    conn->connector_type_id);
 	d->builtin = connector_builtin(conn);
+	d->unsensed = !d->builtin && !drm_senses_hotplug();
 	d->mm_width = conn->mmWidth;
 	d->mm_height = conn->mmHeight;
 	read_edid(drm.fd, conn->connector_id, d);

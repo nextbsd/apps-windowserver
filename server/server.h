@@ -760,6 +760,8 @@ struct ws_display {
 					   lid's panel */
 	bool		builtin;	/* a laptop's own panel */
 	bool		edid_trusted;	/* mm_width/height are real */
+	bool		unsensed;	/* the driver can't tell whether a
+					   monitor is plugged in here */
 	char		edid_id[48];	/* EDID vendor-product-serial */
 	char		name[32];
 	char		connector[16];	/* "eDP-1" */

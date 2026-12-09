@@ -1529,6 +1529,37 @@ relayout(struct ws_server *srv, bool force)
 			if (display_shows(srv->displays[i]))
 				m = srv->displays[i];
 	}
+	/*
+	 * One monitor seen on two outputs: a driver that can't sense which
+	 * output a monitor is in calls them all connected and gives each
+	 * the same EDID (the Raspberry Pi 5; nextbsd/nextbsd#855, #856).
+	 * The second shows what the first does, so the monitor has the
+	 * desktop whichever port its cable is in, and nothing opens on a
+	 * screen that isn't there. Two monitors, each with its own EDID,
+	 * stay two displays.
+	 */
+	for (i = 0; i < srv->ndisplays; i++) {
+		unsigned k;
+
+		d = srv->displays[i];
+		if (!d->on || !d->unsensed ||
+		    strncmp(d->edid_id, "unknown-", 8) == 0)
+			continue;
+		for (k = 0; k < i; k++) {
+			src = srv->displays[k];
+			if (src->on && src->unsensed && src->mirror_of == 0 &&
+			    strcmp(src->edid_id, d->edid_id) == 0) {
+				if (d->mirror_of != src->id)
+					ws_info("display %s: the same monitor "
+					    "as %s, shown on both",
+					    d->connector, src->connector);
+				d->mirror_of = src->id;
+				if (m == d)
+					m = src;
+				break;
+			}
+		}
+	}
 	/* mirrors of displays that are off show their own part again */
 	for (i = 0; i < srv->ndisplays; i++) {
 		d = srv->displays[i];
