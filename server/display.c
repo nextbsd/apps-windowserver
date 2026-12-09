@@ -1536,19 +1536,22 @@ relayout(struct ws_server *srv, bool force)
 	 * The second shows what the first does, so the monitor has the
 	 * desktop whichever port its cable is in, and nothing opens on a
 	 * screen that isn't there. Two monitors, each with its own EDID,
-	 * stay two displays.
+	 * stay two displays; two outputs with no EDID are one as well.
 	 */
 	for (i = 0; i < srv->ndisplays; i++) {
 		unsigned k;
 
 		d = srv->displays[i];
-		if (!d->on || !d->unsensed ||
-		    strncmp(d->edid_id, "unknown-", 8) == 0)
+		if (!d->on || !d->unsensed)
 			continue;
 		for (k = 0; k < i; k++) {
 			src = srv->displays[k];
+			/* the same EDID, or neither has one (a monitor
+			   whose EDID can't be read, or none at all) */
 			if (src->on && src->unsensed && src->mirror_of == 0 &&
-			    strcmp(src->edid_id, d->edid_id) == 0) {
+			    (strcmp(src->edid_id, d->edid_id) == 0 ||
+			    (strncmp(src->edid_id, "unknown-", 8) == 0 &&
+			    strncmp(d->edid_id, "unknown-", 8) == 0))) {
 				if (d->mirror_of != src->id)
 					ws_info("display %s: the same monitor "
 					    "as %s, shown on both",
