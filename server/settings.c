@@ -15,15 +15,133 @@
  * session's values on top. The session's values belong to the console
  * user who was logged in when they were set (srv->session_uid); when
  * that changes, they're dropped.
+ *
+ * While nobody is logged in, the login panel's keyboard goes on top of
+ * the system's: the keyboard keys of the last console user, kept beside
+ * the display store (org.nextbsd.windowserver.keyboard.plist), so a
+ * password is typed on the layout its owner uses (nextbsd/nextbsd#886).
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include "server.h"
+
+/*
+ * The login panel's keyboard: the keyboard keys (CONFIG_KEYMAP) the last
+ * console user had, on top of the system's while nobody is logged in.
+ * login_kb holds them; login_kb_set says which differ from the system's.
+ */
+static struct ws_config login_kb;
+static bool login_kb_set[CONFIG_MAX_KEYS];
+static bool login_kb_loaded;
+static bool at_login = true;		/* nobody is logged in */
+static uid_t shown_uid = (uid_t)-2;	/* whose settings are in effect */
+
+static bool value_ok(const struct ws_config *cfg, const char *key);
+
+/* Where it's kept: beside the display store. None for headless tests. */
+static bool
+login_kb_path(const struct ws_server *srv, char *buf, size_t len)
+{
+	const char *store = srv->cfg.display_store;
+	const char *slash = strrchr(store, '/');
+
+	if (store[0] == '\0' || slash == NULL)
+		return false;
+	return (size_t)snprintf(buf, len, "%.*s/%s", (int)(slash - store),
+	    store, "org.nextbsd.windowserver.keyboard.plist") < len;
+}
+
+static void
+login_kb_load(struct ws_server *srv)
+{
+	struct ws_config saved = srv->base;
+	char path[PATH_MAX];
+	int i;
+
+	login_kb = srv->base;
+	memset(login_kb_set, 0, sizeof(login_kb_set));
+	if (!login_kb_path(srv, path, sizeof(path)) ||
+	    config_load(&saved, path) < 0)
+		return;		/* nobody has logged in yet */
+	for (i = 0; i < config_nkeys(); i++)
+		if ((config_key_flags(i) & CONFIG_KEYMAP) &&
+		    !config_equal(&saved, &srv->base, i) &&
+		    value_ok(&saved, config_key_name(i))) {
+			config_copy(&login_kb, &saved, i);
+			login_kb_set[i] = true;
+		}
+}
+
+/* Keep the console user's keyboard keys, now in effect, for the login
+   panel, if they aren't what is kept already. */
+static void
+login_kb_save(struct ws_server *srv)
+{
+	char path[PATH_MAX], tmp[PATH_MAX + 8], val[512];
+	const char *p;
+	bool changed = false;
+	FILE *f;
+	int i;
+
+	if (console_uid() == (uid_t)-1 || !login_kb_path(srv, path,
+	    sizeof(path)))
+		return;
+	for (i = 0; i < config_nkeys(); i++)
+		if ((config_key_flags(i) & CONFIG_KEYMAP) &&
+		    !config_equal(&srv->cfg, &login_kb, i))
+			changed = true;
+	if (!changed)
+		return;
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	if ((f = fopen(tmp, "w")) == NULL) {
+		ws_warn("can't write %s: %s", tmp, strerror(errno));
+		return;
+	}
+	fputs("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+	    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+	    "<!-- The login panel's keyboard: the last user's keyboard "
+	    "settings. Written by WindowServer. -->\n"
+	    "<plist version=\"1.0\">\n<dict>\n", f);
+	for (i = 0; i < config_nkeys(); i++) {
+		if ((config_key_flags(i) & CONFIG_KEYMAP) == 0 ||
+		    !config_get_text(&srv->cfg, i, val, sizeof(val)))
+			continue;
+		fprintf(f, "\t<key>%s</key>\n\t<string>", config_key_name(i));
+		for (p = val; *p != '\0'; p++)
+			if (*p == '&')
+				fputs("&amp;", f);
+			else if (*p == '<')
+				fputs("&lt;", f);
+			else if (*p == '>')
+				fputs("&gt;", f);
+			else
+				fputc(*p, f);
+		fputs("</string>\n", f);
+	}
+	fputs("</dict>\n</plist>\n", f);
+	if (fclose(f) != 0 || rename(tmp, path) < 0) {
+		ws_warn("can't write %s: %s", path, strerror(errno));
+		(void)unlink(tmp);
+		return;
+	}
+	for (i = 0; i < config_nkeys(); i++)
+		if (config_key_flags(i) & CONFIG_KEYMAP) {
+			config_copy(&login_kb, &srv->cfg, i);
+			login_kb_set[i] = !config_equal(&srv->cfg, &srv->base,
+			    i);
+		}
+	login_kb_loaded = true;
+	ws_info("login panel keyboard: %s", srv->cfg.keyboard_layout);
+}
 
 /* The system's layer, as at start. */
 void
@@ -75,6 +193,20 @@ compose(const struct ws_config *base, const struct ws_config *session,
 	for (i = 0; i < config_nkeys(); i++)
 		if (set[i])
 			config_copy(out, session, i);
+}
+
+/* compose, and while nobody is logged in the login panel's keyboard. */
+static void
+compose_now(const struct ws_config *base, const struct ws_config *session,
+    const bool *set, struct ws_config *out)
+{
+	int i;
+
+	compose(base, session, set, out);
+	if (at_login)
+		for (i = 0; i < config_nkeys(); i++)
+			if (login_kb_set[i] && !set[i])
+				config_copy(out, &login_kb, i);
 }
 
 /*
@@ -132,15 +264,16 @@ settings_reload_system(struct ws_server *srv)
 	struct ws_config next;
 
 	config_load_system(srv, &srv->base);
-	compose(&srv->base, &srv->session, srv->session_set, &next);
+	compose_now(&srv->base, &srv->session, srv->session_set, &next);
 	apply(srv, &next);
 	return 0;
 }
 
 /*
  * Every few seconds: if the console user changed (a loginwindow session
- * ended or another began), the session's values go, so the login panel
- * gets the system's settings and the next user starts from them.
+ * ended or another began), the session's values go, so the next user
+ * starts from the system's settings; while nobody is logged in, the
+ * login panel has the last user's keyboard on top of them.
  */
 void
 settings_housekeeping(struct ws_server *srv)
@@ -150,18 +283,25 @@ settings_housekeeping(struct ws_server *srv)
 	uid_t now;
 	int i;
 
+	if (!login_kb_loaded) {
+		/* Here rather than at start: the keymap exists by now, so
+		   one that won't compile leaves the one there is. */
+		login_kb_load(srv);
+		login_kb_loaded = true;
+	}
 	for (i = 0; i < config_nkeys(); i++)
 		any |= srv->session_set[i];
-	if (!any)
-		return;
 	now = console_uid();
-	if (now == srv->session_uid)
+	if (any && now != srv->session_uid) {
+		ws_info("console user changed (%d -> %d): back to the "
+		    "system's settings", (int)srv->session_uid, (int)now);
+		memset(srv->session_set, 0, sizeof(srv->session_set));
+		srv->session_uid = (uid_t)-1;
+	} else if (now == shown_uid)
 		return;
-	ws_info("console user changed (%d -> %d): back to the system's "
-	    "settings", (int)srv->session_uid, (int)now);
-	memset(srv->session_set, 0, sizeof(srv->session_set));
-	srv->session_uid = (uid_t)-1;
-	compose(&srv->base, &srv->session, srv->session_set, &next);
+	shown_uid = now;
+	at_login = now == (uid_t)-1;
+	compose_now(&srv->base, &srv->session, srv->session_set, &next);
 	apply(srv, &next);
 }
 
@@ -312,6 +452,7 @@ settings_set(struct ws_server *srv, struct ws_client *c,
 	char bad[64] = "", looks[32] = "";
 	const char *p, *end, *key, *value;
 	int i, type, n = 0;
+	uid_t now;
 
 	(void)c;
 	if (!dock_may_list(srv, item->sender_euid)) {
@@ -397,7 +538,15 @@ settings_set(struct ws_server *srv, struct ws_client *c,
 		ws_info("settings: leaving out %s (%s)", key, strerror(e));
 	}
 
-	compose(&base, &session, set, &next);
+	/* A session's values: its user is logged in, even if the
+	   housekeeping hasn't seen it yet, so the login panel's keyboard
+	   isn't theirs (nor kept as theirs by login_kb_save). */
+	now = console_uid();
+	if (now != (uid_t)-1) {
+		at_login = false;
+		shown_uid = now;
+	}
+	compose_now(&base, &session, set, &next);
 	for (i = 0, any = false; i < config_nkeys(); i++)
 		if ((config_key_flags(i) & CONFIG_KEYMAP) &&
 		    !config_equal(&srv->cfg, &next, i))
@@ -415,19 +564,21 @@ settings_set(struct ws_server *srv, struct ws_client *c,
 			}
 		if (bad[0] == '\0')
 			strlcpy(bad, "KeyboardLayout", sizeof(bad));
-		compose(&base, &session, set, &next);
+		compose_now(&base, &session, set, &next);
 	}
 
 	srv->base = base;
 	srv->session = session;
 	memcpy(srv->session_set, set, sizeof(set));
-	srv->session_uid = console_uid();
+	srv->session_uid = now;
 	ws_info("settings: %d value%s from pid %d (uid %d)%s", n,
 	    n == 1 ? "" : "s", (int)item->sender_pid, (int)item->sender_euid,
 	    (m->flags & WS_SETTINGS_REPLACE) ? ", replacing the session's" : "");
 	/* Reply first, so the sender isn't kept waiting for the keymap. */
 	reply_key(item, m->hdr.seq, 0, bad[0] ? bad : NULL);
 	apply(srv, &next);
+	if (srv->session_uid != (uid_t)-1)
+		login_kb_save(srv);
 	if (looks[0] != '\0')
 		(void)display_set_looks_like(srv, looks);
 }

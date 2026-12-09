@@ -1342,7 +1342,11 @@ typedef struct ws_req_capture_revoke {	/* CAPTURE_REVOKE */
  *
  * The session's values are dropped when the console user changes (a
  * loginwindow session ends or another one starts), so the login panel
- * always has the system's settings.
+ * has the system's settings, except for the keyboard: while nobody is
+ * logged in, the last console user's keyboard keys (layouts, variants,
+ * options, layout shortcut) go on top, kept across restarts in
+ * org.nextbsd.windowserver.keyboard.plist beside the display store, so
+ * a password is typed on its owner's layout (nextbsd/nextbsd#886).
  *
  * WS_MSG_SET_SETTINGS (sync, ws_req_settings_t) changes the session's
  * values. Who may: the same check as the Dock role (see "The Dock"):
