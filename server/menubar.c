@@ -399,9 +399,10 @@ status_items_pack(struct ws_server *srv, int32_t height, bool *changed)
  * topmost window below the normal level, Workspace's), as #870 picks
  * the app that takes over. An app with windows that never names a bar
  * of its own (an agent, LSUIElement, such as Welcome) leaves this one
- * up, as macOS leaves the frontmost app's menu bar for an agent's
- * window: nextbsd/nextbsd#851, where the strip went blank (Mac style)
- * or empty (NeXT style) under Welcome.
+ * up when no other app's bar is on the strip (agent_bar), as macOS leaves
+ * the frontmost app's menu bar for an agent's window: nextbsd/nextbsd#851,
+ * where the strip went blank (Mac style) or empty (NeXT style) under
+ * Welcome.
  */
 static struct ws_window *
 desktop_bar(struct ws_server *srv, struct ws_client *a)
@@ -439,6 +440,23 @@ app_without_bar(struct ws_server *srv, struct ws_client *a)
 		    w->level >= WS_LEVEL_NORMAL)
 			return true;
 	return false;
+}
+
+/*
+ * The bar to keep up while an agent is active (an app with windows that
+ * never names a bar of its own, LSUIElement, such as Screenshot's toolbar or
+ * Welcome): the bar already on the strip, the app you were in, as macOS
+ * keeps the frontmost app's menu bar while an agent's window has the keys.
+ * The desktop's bar when there's none to keep.
+ */
+static struct ws_window *
+agent_bar(struct ws_server *srv, struct ws_client *a, struct ws_window *old)
+{
+	if (old != NULL && !old->owner->dead && old->buffer != NULL &&
+	    old->owner->app != a && old->owner->app != NULL &&
+	    old->owner->app->bar_window == old)
+		return old;
+	return desktop_bar(srv, a);
 }
 
 /* The display with focus, last drawn (menubar_update). */
@@ -481,8 +499,8 @@ menubar_update(struct ws_server *srv)
 		    a->bar_window->buffer != NULL)
 			want = a->bar_window;
 		else if (app_without_bar(srv, a) &&
-		    (want = desktop_bar(srv, a)) != NULL)
-			;	/* an agent's window: the desktop's menus stay */
+		    (want = agent_bar(srv, a, old)) != NULL)
+			;	/* an agent's window: the menus you had stay */
 		else if (old != NULL && !old->owner->dead) {
 			/* the incoming app has no bar yet: the outgoing one
 			   stays a little */
