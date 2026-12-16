@@ -5,9 +5,9 @@
 # Headless test of the menu bar (apps-windowserver#97, "The menu bar" in
 # WSProtocol.h): apps' bar windows on WS_LEVEL_MENU_BAR, shown for the
 # active app only and swapped on activation with no frame in between
-# (even while the incoming app is stopped), the outgoing bar held for an
-# app with no bar yet, then the empty bar in the last bar's colour
-# (never the desktop), and status items on WS_LEVEL_STATUS_ITEM packed
+# (even while the incoming app is stopped), the outgoing bar kept for an
+# app with a window but no bar (an agent, or one still launching), as
+# macOS keeps the menus you had, and status items on WS_LEVEL_STATUS_ITEM packed
 # right to left by priority and age, repacked as they change, their
 # width sent to every connection, hidden with the strip. Runs wsmenubar
 # (tools/wsmenubar.c) and drives it with wsctl.
@@ -171,14 +171,14 @@ done
 [ $gaps = 0 ] && pass "12 switches, the strip never shows the desktop" ||
     fail "$gaps switches showed the desktop in the strip"
 
-# ---- an app with no bar yet: the hold, then the empty bar ----
+# ---- an app with no bar yet: the outgoing bar stays ----
 start C bar C c0c0f0 3050c0 1800
 CPID=$LAST
 sleep 0.15
 expect_pixel 50 10 30a040 "C launching: B's bar stays"
 sleep 0.8
-expect_pixel 50 10 e0e0e0 "after the hold: the empty bar in B's colour"
-expect_pixel 1000 10 e0e0e0 "the empty bar is full width"
+expect_pixel 50 10 30a040 "after the hold: C has a window but no bar yet, so B's bar stays (as for an agent)"
+expect_pixel 1000 10 e0e0e0 "B's bar is still full width"
 ready C
 expect_pixel 50 10 3050c0 "C named its bar: C's bar"
 [ "$(winfo C-bar level)" = 24 ] && pass "C's bar on WS_LEVEL_MENU_BAR" ||
@@ -188,7 +188,7 @@ start P plain P 806020
 PPID_=$LAST
 ready P
 sleep 0.7
-expect_pixel 50 10 c0c0f0 "an app with no bar: the empty bar in C's colour"
+expect_pixel 50 10 3050c0 "an app with windows and no bar (an agent): C's bar stays, as macOS keeps the menus you had"
 [ "$(screen_field menubar)" = 24 ] && pass "the strip stays for it" ||
     fail "strip $(screen_field menubar)"
 C=$(awk '$1 == "client" { print $2; exit }' "$LOG/C.log")
