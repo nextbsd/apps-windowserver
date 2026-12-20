@@ -760,7 +760,7 @@ desk_make(uint32_t w, uint32_t h)
 static int
 context_init(struct ws_server *srv, struct ws_display *first)
 {
-	const char *ext, *renderer;
+	const char *ext, *limit, *renderer;
 	int i;
 
 	eglBindAPI(EGL_OPENGL_ES_API);
@@ -786,6 +786,11 @@ context_init(struct ws_server *srv, struct ws_display *first)
 	ext = (const char *)glGetString(GL_EXTENSIONS);
 	gl.bgra = ext != NULL && has_ext(ext, "GL_EXT_texture_format_BGRA8888");
 	glGetIntegerv(GL_MAX_TEXTURE_SIZE, &gl.max_tex);
+	/* WS_GL_MAX_TEXTURE: test with a smaller GPU's limit (the Raspberry
+	   Pi 5's is 4096) on one that has a larger */
+	limit = getenv("WS_GL_MAX_TEXTURE");
+	if (limit != NULL && atoi(limit) > 0 && atoi(limit) < gl.max_tex)
+		gl.max_tex = atoi(limit);
 	gl.verify = getenv("WS_GL_VERIFY") != NULL;
 	gl.read_bgra = ext != NULL && has_ext(ext, "GL_EXT_read_format_bgra");
 	gl.unpack_row = ext != NULL && has_ext(ext, "GL_EXT_unpack_subimage");
@@ -1467,6 +1472,89 @@ window_texture(struct ws_window *w, pixman_image_t *img, int *tw, int *th)
 	return true;
 }
 
+/* Is the image d draws from CPU pixels that no texture can hold? */
+static bool
+past_max_tex(const struct ws_draw *d)
+{
+	if (d->src == NULL || (d->window != NULL && d->window->buffer != NULL &&
+	    d->window->buffer->dmabuf))
+		return false;
+	return pixman_image_get_width(d->src) > gl.max_tex ||
+	    pixman_image_get_height(d->src) > gl.max_tex;
+}
+
+/*
+ * A window can be larger than the GPU's largest texture: a pop-up menu
+ * with every country in it is 10914 pixels tall at 2x, and the Raspberry
+ * Pi 5 takes 4096. Only what is inside `within` (backing pixels) has to be
+ * uploaded, and the screen fits in a texture, so make `part` a draw of
+ * just that, at the size it has on screen. False if nothing is inside.
+ * The caller frees part->src.
+ */
+static bool
+visible_part(const struct ws_draw *d, const pixman_box32_t *within,
+    struct ws_draw *part)
+{
+	pixman_format_code_t f = pixman_image_get_format(d->src);
+	int iw = pixman_image_get_width(d->src);
+	int ih = pixman_image_get_height(d->src);
+	int stride = pixman_image_get_stride(d->src);
+	uint8_t *data = (uint8_t *)pixman_image_get_data(d->src);
+	int32_t x1 = d->x, y1 = d->y, x2 = d->x + d->w, y2 = d->y + d->h;
+	pixman_image_t *whole;
+	pixman_transform_t t;
+
+	if (x1 < within->x1)
+		x1 = within->x1;
+	if (y1 < within->y1)
+		y1 = within->y1;
+	if (x2 > within->x2)
+		x2 = within->x2;
+	if (y2 > within->y2)
+		y2 = within->y2;
+	if (data == NULL || x2 <= x1 || y2 <= y1)
+		return false;
+	*part = *d;
+	part->window = NULL;	/* its texture is the whole buffer's */
+	part->x = x1;
+	part->y = y1;
+	part->w = x2 - x1;
+	part->h = y2 - y1;
+	if (d->fx == 1.0 && d->fy == 1.0 && x2 - d->x <= iw &&
+	    y2 - d->y <= ih) {
+		/* the same pixels, not a copy */
+		part->src = pixman_image_create_bits(f, part->w, part->h,
+		    (uint32_t *)(void *)(data + (size_t)(y1 - d->y) * stride +
+		    (size_t)(x1 - d->x) * (PIXMAN_FORMAT_BPP(f) / 8)), stride);
+		return part->src != NULL;
+	}
+	/* scaled: at its size on screen */
+	whole = pixman_image_create_bits(f, iw, ih, (uint32_t *)(void *)data,
+	    stride);
+	part->src = pixman_image_create_bits(PIXMAN_a8r8g8b8, part->w, part->h,
+	    NULL, 0);
+	if (whole == NULL || part->src == NULL) {
+		if (whole != NULL)
+			pixman_image_unref(whole);
+		if (part->src != NULL)
+			pixman_image_unref(part->src);
+		return false;
+	}
+	pixman_transform_init_scale(&t, pixman_double_to_fixed(d->fx),
+	    pixman_double_to_fixed(d->fy));
+	pixman_image_set_transform(whole, &t);
+	pixman_image_set_filter(whole, d->smooth ? PIXMAN_FILTER_BILINEAR :
+	    PIXMAN_FILTER_NEAREST, NULL, 0);
+	if (d->pad)
+		pixman_image_set_repeat(whole, PIXMAN_REPEAT_PAD);
+	pixman_image_composite32(PIXMAN_OP_SRC, whole, NULL, part->src,
+	    x1 - d->x, y1 - d->y, 0, 0, 0, 0, part->w, part->h);
+	pixman_image_unref(whole);
+	part->fx = part->fy = 1.0;
+	part->smooth = false;
+	return true;
+}
+
 static void
 gles_draw(struct ws_server *srv, const struct ws_draw *d)
 {
@@ -1478,6 +1566,19 @@ gles_draw(struct ws_server *srv, const struct ws_draw *d)
 	(void)srv;
 	if (d->w <= 0 || d->h <= 0 || d->opacity <= 0.0)
 		return;
+	if (past_max_tex(d)) {
+		pixman_box32_t screen = { 0, 0, (int32_t)gl.width,
+		    (int32_t)gl.height };
+		struct ws_draw part;
+
+		/* what this frame draws; the mirror may draw more */
+		if (visible_part(d, gl.verify ? &screen :
+		    pixman_region32_extents(&gl.clip), &part)) {
+			gles_draw(srv, &part);
+			pixman_image_unref(part.src);
+		}
+		return;
+	}
 	struct ws_buffer *b = d->window != NULL ? d->window->buffer : NULL;
 	struct gles_buffer *gb;
 	bool opaque, swizzle = !gl.bgra;
@@ -1602,7 +1703,7 @@ blur_targets(int w, int h)
  * this frame's clip.
  */
 static void
-gles_blur(struct ws_server *srv, const struct ws_draw *d, int radius)
+blur_under(const struct ws_draw *d, struct ws_window *window, int radius)
 {
 	int32_t x1 = d->x - radius, y1 = d->y - radius;
 	int32_t x2 = d->x + d->w + radius, y2 = d->y + d->h + radius;
@@ -1611,12 +1712,7 @@ gles_blur(struct ws_server *srv, const struct ws_draw *d, int radius)
 	GLfloat sw, sh, spread = (GLfloat)radius / 5.6f;
 	int w, h, i, tw, th;
 	bool opaque;
-	struct ws_buffer *b = d->window != NULL ? d->window->buffer : NULL;
 
-	(void)srv;
-	if (gl.prog_blur == 0 || gl.verify || d->window == NULL || b == NULL ||
-	    b->dmabuf)
-		return;
 	if (x1 < 0)
 		x1 = 0;
 	if (y1 < 0)
@@ -1667,7 +1763,15 @@ gles_blur(struct ws_server *srv, const struct ws_draw *d, int radius)
 
 	/* back over the desktop where the window is, through its alpha */
 	glActiveTexture(GL_TEXTURE1);
-	if (!window_texture(d->window, d->src, &tw, &th)) {
+	if (window == NULL) {
+		glBindTexture(GL_TEXTURE_2D, gl.tex);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+		    GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+		    GL_NEAREST);
+	}
+	if (!(window != NULL ? window_texture(window, d->src, &tw, &th) :
+	    upload(d->src, &tw, &th))) {
 		glActiveTexture(GL_TEXTURE0);
 		return;
 	}
@@ -1700,6 +1804,26 @@ gles_blur(struct ws_server *srv, const struct ws_draw *d, int radius)
 	glEnable(GL_BLEND);
 	clipped(d->x, d->y, d->w, d->h);
 	glDisableVertexAttribArray(2);
+}
+
+static void
+gles_blur(struct ws_server *srv, const struct ws_draw *d, int radius)
+{
+	struct ws_buffer *b = d->window != NULL ? d->window->buffer : NULL;
+	pixman_box32_t screen = { 0, 0, (int32_t)gl.width,
+	    (int32_t)gl.height };
+	struct ws_draw part;
+
+	(void)srv;
+	if (gl.prog_blur == 0 || gl.verify || d->window == NULL || b == NULL ||
+	    b->dmabuf)
+		return;
+	if (!past_max_tex(d))
+		blur_under(d, d->window, radius);
+	else if (visible_part(d, &screen, &part)) {
+		blur_under(&part, NULL, radius);
+		pixman_image_unref(part.src);
+	}
 }
 
 static void
