@@ -372,6 +372,8 @@ handle_event(struct ws_server *srv, struct libinput_event *ev)
 		/* Only the first press / last release on the seat counts. */
 		if ((pressed && count != 1) || (!pressed && count != 0))
 			break;
+		if (pressed)
+			compositor_screen_wanted(srv);
 		keyboard_key(srv, key, pressed);
 		break;
 	case LIBINPUT_EVENT_POINTER_MOTION:
@@ -411,6 +413,8 @@ handle_event(struct ws_server *srv, struct libinput_event *ev)
 		if ((pressed && count != 1) || (!pressed && count != 0))
 			break;
 		key = libinput_event_pointer_get_button(p);
+		if (pressed)
+			compositor_screen_wanted(srv);
 		/* SecondaryClick Off: a two-finger tap is a left click too. */
 		if (key == BTN_RIGHT &&
 		    libinput_device_get_user_data(dev) == DEV_TOUCHPAD &&

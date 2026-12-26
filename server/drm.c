@@ -764,7 +764,9 @@ drm_display_off(struct ws_server *srv, struct ws_display *d)
 /*
  * Turn d on at its panel mode: a CRTC, two black dumb buffers of the
  * mode's size, and a modeset showing one. The renderer draws the next
- * frame, which the output flips to.
+ * frame, which the output flips to. Before the first frame (E93) there
+ * is no modeset: the boot splash stays until show() sets the mode with
+ * that frame.
  */
 static int
 drm_display_on(struct ws_server *srv, struct ws_display *d)
@@ -779,7 +781,7 @@ drm_display_on(struct ws_server *srv, struct ws_display *d)
 		    d->panel_width, d->panel_height);
 		return -1;
 	}
-	if (o->crtc_id != 0 && o->mode_set &&
+	if (o->crtc_id != 0 && (o->mode_set || !srv->screen_shown) &&
 	    memcmp(&mode, &o->mode, sizeof(mode)) == 0 &&
 	    o->fb[0].image != NULL)
 		return 0;	/* as it is */
@@ -816,7 +818,8 @@ drm_display_on(struct ws_server *srv, struct ws_display *d)
 	d->gamma_r = d->gamma_g = d->gamma_b = 1.0;	/* set again */
 	if (srv->cfg.hardware_cursor)
 		cursor_buffer_make(o);
-	if (srv->running && modeset(srv, d, false) < 0) {
+	/* before the first frame, that frame sets the mode (show) */
+	if (srv->running && srv->screen_shown && modeset(srv, d, false) < 0) {
 		drm_display_off(srv, d);
 		return -1;
 	}
@@ -929,12 +932,16 @@ drm_readable(struct ws_server *srv)
 	drmHandleEvent(drm.fd, &ctx);
 }
 
+static void drm_cursor_move(struct ws_server *srv, double x, double y);
+
 /* Show framebuffer fb_id on d: a flip if the driver can (true: one is
-   pending), else SetCrtc. */
+   pending), else SetCrtc. The first SetCrtc goes from the boot splash
+   straight to this frame (E93). */
 static bool
 show(struct ws_server *srv, struct ws_display *d, uint32_t fb_id)
 {
 	struct drm_output *o = OUT(d);
+	bool first;
 	int r;
 
 	if (o->flip_ok && o->mode_set) {
@@ -948,6 +955,7 @@ show(struct ws_server *srv, struct ws_display *d, uint32_t fb_id)
 		    d->connector, strerror(-r));
 		o->flip_ok = false;
 	}
+	first = !o->mode_set;
 	r = drmModeSetCrtc(drm.fd, o->crtc_id, fb_id, 0, 0,
 	    &o->connector_id, 1, &o->mode);
 	if (r != 0)
@@ -955,6 +963,9 @@ show(struct ws_server *srv, struct ws_display *d, uint32_t fb_id)
 		    strerror(-r));
 	else {
 		o->mode_set = true;
+		/* the cursor plane waits for the first picture (E93) */
+		if (first)
+			drm_cursor_move(srv, srv->ptr_x, srv->ptr_y);
 		if (srv->renderer->presented != NULL)
 			srv->renderer->presented(srv, d);
 		else
@@ -982,6 +993,8 @@ drm_take_screen(struct ws_server *srv)
 	struct ws_display *d;
 	unsigned i;
 
+	if (!srv->screen_shown)
+		return;		/* the first frame sets the mode (E93) */
 	for (i = 0; i < srv->ndisplays; i++) {
 		d = srv->displays[i];
 		if (!d->on || d->output == NULL || OUT(d)->crtc_id == 0)
@@ -1105,7 +1118,9 @@ drm_cursor_move(struct ws_server *srv, double x, double y)
 	for (i = 0; i < srv->ndisplays; i++) {
 		d = srv->displays[i];
 		o = OUT(d);
-		if (!d->on || o == NULL || o->crtc_id == 0)
+		/* not over the boot splash: the first frame sets the
+		   mode and shows it (E93) */
+		if (!d->on || o == NULL || o->crtc_id == 0 || !o->mode_set)
 			continue;
 		/* shown where the pointer is, and on that display's
 		   mirrors */
@@ -1470,7 +1485,8 @@ drm_start(struct ws_server *srv)
 		d = srv->displays[i];
 		if (!d->on)
 			continue;
-		if (drm_display_on(srv, d) < 0 || modeset(srv, d, true) < 0) {
+		/* no modeset: the first frame sets the mode (E93) */
+		if (drm_display_on(srv, d) < 0) {
 			d->on = false;
 			continue;
 		}
