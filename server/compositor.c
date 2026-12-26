@@ -15,6 +15,18 @@
  * scaled. Each display shows its part of the backing store; where that
  * isn't its panel's size, the renderer scales the damaged part to the
  * panel at the end of the frame.
+ *
+ * The first frame (E93, nextbsd/nextbsd#1073): the boot splash stays on
+ * the screen until there is a real frame to replace it, as on Darwin,
+ * where the booter's picture stays until WindowServer has one. Nothing
+ * is presented, so the output sets no mode and shows no cursor, until
+ * the first repaint in which client windows cover every display with
+ * opaque pixels: the desktop (Workspace's background) or loginwindow's
+ * login screen. That frame goes to the screen in one modeset, straight
+ * from the splash, and no part of it is the server's own background,
+ * which is black. A key press or a click first shows the screen as it
+ * is, for a session with nothing that covers it. Headless servers have
+ * no splash and present from the start.
  */
 
 #include <sys/mman.h>
@@ -615,6 +627,48 @@ repaint_later(struct ws_server *srv)
 	return true;
 }
 
+/*
+ * May the first frame go to the screen (E93)? Only once client windows
+ * cover every display that is on with opaque pixels, so no part of it is
+ * the server's black background, or once a key or click asked for it.
+ */
+static bool
+first_frame_ready(struct ws_server *srv)
+{
+	pixman_region32_t screen, bg;
+	struct ws_display *d;
+	bool ready;
+	unsigned i;
+
+	if (srv->headless || srv->screen_wanted)
+		return true;
+	pixman_region32_init(&screen);
+	for (i = 0; i < srv->ndisplays; i++) {
+		d = srv->displays[i];
+		if (d->on && d->frame.width > 0 && d->frame.height > 0)
+			pixman_region32_union_rect(&screen, &screen,
+			    d->frame.x, d->frame.y,
+			    (unsigned)d->frame.width,
+			    (unsigned)d->frame.height);
+	}
+	occlude(srv, &screen, &bg);
+	ready = pixman_region32_not_empty(&screen) &&
+	    !pixman_region32_not_empty(&bg);
+	pixman_region32_fini(&bg);
+	pixman_region32_fini(&screen);
+	return ready;
+}
+
+/* A key press or a click before the first frame: show the screen now. */
+void
+compositor_screen_wanted(struct ws_server *srv)
+{
+	if (srv->screen_shown || srv->screen_wanted)
+		return;
+	srv->screen_wanted = true;
+	ws_info("first frame: input came first; showing the screen as it is");
+}
+
 /* Recomposite the damaged region and hand it to the output. */
 void
 compositor_repaint(struct ws_server *srv)
@@ -628,8 +682,11 @@ compositor_repaint(struct ws_server *srv)
 		return;
 	pixman_region32_intersect_rect(&srv->damage, &srv->damage, 0, 0,
 	    srv->width, srv->height);
-	if (!pixman_region32_not_empty(&srv->damage)) {
-		/* Nothing changed, but don't leave frame requests hanging. */
+	if (!pixman_region32_not_empty(&srv->damage) ||
+	    (!srv->screen_shown && !first_frame_ready(srv))) {
+		/* Nothing changed, or nothing to show yet (the damage
+		   stays for the first frame), but don't leave frame
+		   requests hanging. */
 		for (w = srv->windows; w != NULL; w = w->next)
 			if (w->frame_requested) {
 				w->frame_requested = false;
@@ -662,6 +719,11 @@ compositor_repaint(struct ws_server *srv)
 			w->frame_inflight = true;
 		}
 	async = srv->output->present(srv, &out);
+	if (!srv->screen_shown) {
+		srv->screen_shown = true;
+		if (!srv->headless)
+			ws_info("first frame: on the screen");
+	}
 	pixman_region32_fini(&out);
 	pixman_region32_fini(&region);
 	if (async)

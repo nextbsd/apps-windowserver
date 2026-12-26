@@ -877,6 +877,10 @@ struct ws_server {
 	bool		present_pending;	/* waiting for page flip */
 	uint64_t	presented_usec;		/* ws_now_usec() of the last flip */
 	bool		display_active;		/* we own the VT and DRM master */
+	/* E93: the first real frame is on the screen. Until then nothing
+	   is presented and the boot splash stays (compositor.c). */
+	bool		screen_shown;
+	bool		screen_wanted;	/* a key or click came first */
 
 	/* Mach */
 	mach_port_t	service_port;
@@ -1480,6 +1484,7 @@ void	composite_window(struct ws_server *srv, struct ws_window *w,
 void	composite_window_copy(struct ws_server *srv, struct ws_window *w,
 	    int32_t x, int32_t y, int32_t maxw, int32_t maxh, double opacity);
 void	compositor_present_done(struct ws_server *srv);
+void	compositor_screen_wanted(struct ws_server *srv);
 int	snapshot_memfd(struct ws_server *srv, uint32_t *stride);
 int	snapshot_display_memfd(struct ws_server *srv, struct ws_display *d,
 	    uint32_t *stride, uint32_t *width, uint32_t *height);
