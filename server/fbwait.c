@@ -25,9 +25,11 @@
  *
  * Each time, the entry's /dev/dri/cardN is opened to see whether it has a
  * connected display with modes; the first that has one (or cfg.drm_device,
- * when set) is the one. Until then the main thread sleeps on a semaphore
- * and the kernel's Mach message wakes it: no polling, no timeout. The
- * splash and its spinner stay on screen meanwhile.
+ * when set) is the one. Until then the main thread sleeps in kevent() on
+ * the server's kqueue and the kernel's Mach message wakes it (the callback
+ * triggers an EVFILT_USER event): no polling, no timeout. The same kqueue
+ * carries the signals main() watches, so a SIGTERM from launchd ends the
+ * wait too. The splash and its spinner stay on screen meanwhile.
  */
 
 #include <IOKit/IOKitLib.h>
@@ -35,7 +37,12 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dispatch/dispatch.h>
 
+#include <sys/types.h>
+#include <sys/event.h>
+
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <string.h>
 #include <time.h>
@@ -46,10 +53,10 @@
 #define	FB_CLASS	"IOFramebuffer"
 #define	FB_DEVNODE_KEY	"org.nextbsd.DevNode"
 #define	FB_MAX		16
+#define	FB_READY_EV	0xfb0a1u	/* EVFILT_USER ident on srv->kq */
 
 static struct {
 	struct ws_server	*srv;
-	dispatch_semaphore_t	ready;
 	bool			found;
 	char			path[64];
 	io_object_t		notes[FB_MAX];
@@ -84,6 +91,7 @@ static void
 fb_check(io_service_t svc)
 {
 	struct ws_server *srv = fw.srv;
+	struct kevent kev;
 	char path[64];
 
 	if (fw.found || !fb_devnode(svc, path, sizeof(path)))
@@ -95,7 +103,8 @@ fb_check(io_service_t svc)
 		return;
 	strlcpy(fw.path, path, sizeof(fw.path));
 	fw.found = true;
-	dispatch_semaphore_signal(fw.ready);
+	EV_SET(&kev, FB_READY_EV, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+	(void)kevent(srv->kq, &kev, 1, NULL, 0, NULL);
 }
 
 static void
@@ -152,10 +161,19 @@ fb_disarm(void *ctx)
 	IOObjectRelease(a->it);
 }
 
+/* On q: has fb_check() found the display? */
+static void
+fb_found(void *ctx)
+{
+	*(bool *)ctx = fw.found;
+}
+
 /*
  * Sleep until a display device with a connected display exists (the one
  * drm_open() then picks), and return 0. -1 if the IORegistry can't be
- * watched (a kernel without /dev/ioregistry).
+ * watched (a kernel without /dev/ioregistry); 1 if SIGTERM or SIGINT
+ * arrived first, so the server should exit cleanly. Other signals that
+ * arrive meanwhile are dropped: there is nothing yet for them to act on.
  */
 int
 drm_wait(struct ws_server *srv)
@@ -163,9 +181,11 @@ drm_wait(struct ws_server *srv)
 	struct fb_arm a = { NULL, IO_OBJECT_NULL };
 	dispatch_queue_t q;
 	struct timespec t0, t1;
+	struct kevent kev;
 	kern_return_t kr;
+	bool found = false, said = false;
 	long ms;
-	int fd;
+	int fd, n, quit = 0;
 
 	fd = open("/dev/ioregistry", O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
@@ -176,10 +196,14 @@ drm_wait(struct ws_server *srv)
 
 	memset(&fw, 0, sizeof(fw));
 	fw.srv = srv;
-	fw.ready = dispatch_semaphore_create(0);
+	EV_SET(&kev, FB_READY_EV, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
+	if (kevent(srv->kq, &kev, 1, NULL, 0, NULL) < 0) {
+		ws_err("kevent: %s", strerror(errno));
+		return -1;
+	}
 	q = dispatch_queue_create("org.nextbsd.windowserver.fbwait", NULL);
 	a.port = IONotificationPortCreate(kIOMainPortDefault);
-	if (fw.ready == NULL || q == NULL || a.port == NULL) {
+	if (q == NULL || a.port == NULL) {
 		ws_err("can't create an IOKit notification port");
 		return -1;
 	}
@@ -199,14 +223,36 @@ drm_wait(struct ws_server *srv)
 	}
 	dispatch_sync_f(q, &a, fb_arm);
 
-	if (dispatch_semaphore_wait(fw.ready, DISPATCH_TIME_NOW) != 0) {
-		ws_info("waiting for a display (IOFramebuffer)");
-		dispatch_semaphore_wait(fw.ready, DISPATCH_TIME_FOREVER);
+	for (;;) {
+		dispatch_sync_f(q, &found, fb_found);
+		if (found)
+			break;
+		if (!said) {
+			ws_info("waiting for a display (IOFramebuffer)");
+			said = true;
+		}
+		n = kevent(srv->kq, NULL, 0, &kev, 1, NULL);
+		if (n < 0 && errno != EINTR) {
+			ws_err("kevent: %s", strerror(errno));
+			quit = -1;
+			break;
+		}
+		if (n > 0 && kev.filter == EVFILT_SIGNAL &&
+		    (kev.ident == SIGTERM || kev.ident == SIGINT)) {
+			ws_info("signal %d while waiting for a display: "
+			    "shutting down", (int)kev.ident);
+			quit = 1;
+			break;
+		}
 	}
 
 	dispatch_sync_f(q, &a, fb_disarm);
 	IONotificationPortDestroy(a.port);
 	dispatch_release(q);
+	EV_SET(&kev, FB_READY_EV, EVFILT_USER, EV_DELETE, 0, 0, NULL);
+	(void)kevent(srv->kq, &kev, 1, NULL, 0, NULL);
+	if (quit != 0)
+		return quit;
 
 	clock_gettime(CLOCK_MONOTONIC, &t1);
 	ms = (t1.tv_sec - t0.tv_sec) * 1000 +

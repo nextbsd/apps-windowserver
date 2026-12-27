@@ -304,7 +304,10 @@ main(int argc, char **argv)
 		/* Devices first, while still root. */
 		vt_install_crash_handlers(srv);
 		/* A display before the VT: never take the screen for nothing. */
-		if (drm_wait(srv) < 0) {
+		n = drm_wait(srv);
+		if (n != 0) {
+			if (n > 0)
+				status = 0;	/* SIGTERM while waiting */
 			goto out;
 		}
 		if (vt_open(srv) < 0 || drm_open(srv) < 0)
