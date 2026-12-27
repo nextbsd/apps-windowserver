@@ -14,12 +14,12 @@
  * scanout buffers (GLES on GBM) hands present() a framebuffer per
  * display to flip to instead.
  *
- * Displays come and go (E40 T1): connector hotplug reaches userland as a
- * udev event of the drm subsystem (libudev is backed by IOKit on
- * NextBSD, which hears the kernel's connector events), and every couple
- * of seconds the connectors' last known states are checked as well, in
- * case an event was missed. Either way, the connectors are probed again
- * and display.c lays the desktop out anew.
+ * Displays come and go (E40 T1): the kernel sends
+ * kIOMessageServicePropertyChange to the card's IOFramebuffer for each
+ * connector change, which WindowServer hears through an IOKit interest
+ * notification (fbwait.c, nextbsd/nextbsd#1059). The connectors are then
+ * probed again and display.c lays the desktop out anew. Nothing is
+ * checked on a timer.
  *
  * WS_FLIP_STATS=1 logs, every 5 seconds of flipping, how evenly the
  * flips reached the screen (flip_stats), which is how smooth a window
@@ -40,7 +40,6 @@
 #include <strings.h>
 #include <unistd.h>
 
-#include <libudev.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
@@ -88,7 +87,7 @@ static struct {
 	uint32_t	cursor_w;
 	uint32_t	cursor_h;
 	bool		cursor_cap;
-	struct udev_monitor *monitor;
+	int		watch_fd;	/* fbwait.c's hotplug pipe, or -1 */
 	/* every connector's state as last probed */
 	struct { uint32_t id; int connection; } seen[32];
 	unsigned nseen;
@@ -452,56 +451,9 @@ hotplug(struct ws_server *srv)
 void
 drm_hotplug_readable(struct ws_server *srv)
 {
-	struct udev_device *dev;
-	const char *hp;
-	bool any = false;
-
-	if (drm.monitor == NULL)
-		return;
-	while ((dev = udev_monitor_receive_device(drm.monitor)) != NULL) {
-		hp = udev_device_get_property_value(dev, "HOTPLUG");
-		if (hp != NULL && strcmp(hp, "1") == 0)
-			any = true;
-		udev_device_unref(dev);
-	}
-	if (any)
-		hotplug(srv);
-}
-
-/*
- * Every couple of seconds: has a connector changed state without an
- * event? Only what the driver last knew is asked (no probe), so this is
- * cheap; hotplug() probes when it has.
- */
-void
-drm_housekeeping(struct ws_server *srv)
-{
-	drmModeRes *res;
-	drmModeConnector *conn;
-	bool changed = false;
-	unsigned k;
-	int c;
-
-	if (drm.fd < 0)
-		return;
-	res = drmModeGetResources(drm.fd);
-	if (res == NULL)
-		return;
-	for (c = 0; c < res->count_connectors && !changed; c++) {
-		conn = drmModeGetConnectorCurrent(drm.fd, res->connectors[c]);
-		if (conn == NULL)
-			continue;
-		for (k = 0; k < drm.nseen; k++)
-			if (drm.seen[k].id == conn->connector_id)
-				break;
-		if (k == drm.nseen ||
-		    drm.seen[k].connection != (int)conn->connection)
-			changed = true;
-		drmModeFreeConnector(conn);
-	}
-	drmModeFreeResources(res);
-	if (changed)
-		hotplug(srv);
+	drm_watch_drain();
+	ws_debug("%s: the kernel reported a connector change", drm.path);
+	hotplug(srv);
 }
 
 /* ---- dumb buffers ---- */
@@ -1291,9 +1243,9 @@ drm_shutdown(struct ws_server *srv)
 	if (drm.cursor_img != NULL)
 		pixman_image_unref(drm.cursor_img);
 	drm.cursor_img = NULL;
-	if (drm.monitor != NULL)
-		udev_monitor_unref(drm.monitor);
-	drm.monitor = NULL;
+	if (drm.watch_fd >= 0)
+		drm_watch_stop();
+	drm.watch_fd = -1;
 	drmDropMaster(drm.fd);
 	close(drm.fd);
 	drm.fd = -1;
@@ -1394,6 +1346,7 @@ drm_open(struct ws_server *srv)
 	int i;
 
 	drm.fd = -1;
+	drm.watch_fd = -1;
 	if (srv->cfg.drm_device[0] != '\0') {
 		drm.fd = open_card(srv->cfg.drm_device);
 	} else {
@@ -1475,25 +1428,12 @@ drm_start(struct ws_server *srv)
 	}
 	if (n == 0)
 		return -1;
-	if (srv->udev == NULL)
-		srv->udev = udev_new();
-	if (srv->udev != NULL &&
-	    (drm.monitor = udev_monitor_new_from_netlink(srv->udev,
-	    "udev")) != NULL) {
-		udev_monitor_filter_add_match_subsystem_devtype(drm.monitor,
-		    "drm", NULL);
-		if (udev_monitor_enable_receiving(drm.monitor) == 0 &&
-		    udev_monitor_get_fd(drm.monitor) >= 0)
-			ws_kq_add_fd(srv, udev_monitor_get_fd(drm.monitor),
-			    EVFILT_READ, (void *)(uintptr_t)SRC_HOTPLUG);
-		else {
-			udev_monitor_unref(drm.monitor);
-			drm.monitor = NULL;
-		}
-	}
-	if (drm.monitor == NULL)
-		ws_warn("no udev monitor: display hotplug is checked every "
-		    "couple of seconds");
+	drm.watch_fd = drm_watch_start(drm.path);
+	if (drm.watch_fd >= 0)
+		ws_kq_add_fd(srv, drm.watch_fd, EVFILT_READ,
+		    (void *)(uintptr_t)SRC_HOTPLUG);
+	else
+		ws_warn("%s: can't follow display hotplug", drm.path);
 	if (n < srv->ndisplays)
 		(void)display_apply(srv, true);	/* without the ones that
 						   failed */

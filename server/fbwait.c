@@ -260,3 +260,134 @@ drm_wait(struct ws_server *srv)
 	ws_info("%s: display ready after %ld ms", fw.path, ms);
 	return 0;
 }
+
+/*
+ * Following the display's connectors (nextbsd/nextbsd#1059). Once the
+ * card is open, drm_watch_start() keeps a kIOGeneralInterest notification
+ * on its IOFramebuffer. The kernel sends kIOMessageServicePropertyChange
+ * there for each connector change (iokit_drm.c), and the callback writes
+ * a byte to a pipe that the main loop's kqueue watches (SRC_HOTPLUG); a
+ * full pipe means a change is already pending, so bursts coalesce. The
+ * main loop then probes the connectors once. Nothing is checked on a
+ * timer.
+ */
+static struct {
+	IONotificationPortRef	port;
+	dispatch_queue_t	q;
+	io_iterator_t		it;
+	io_object_t		note;
+	char			path[64];
+	int			pipe[2];
+} dw = { .pipe = { -1, -1 } };
+
+static void
+dw_interest(void *refcon, io_service_t svc, natural_t type, void *arg)
+{
+	(void)refcon;
+	(void)svc;
+	(void)arg;
+	if (type == kIOMessageServicePropertyChange)
+		(void)write(dw.pipe[1], "h", 1);
+}
+
+static void
+dw_matched(void *refcon, io_iterator_t it)
+{
+	io_object_t svc;
+	char path[64];
+
+	(void)refcon;
+	while ((svc = IOIteratorNext(it)) != IO_OBJECT_NULL) {
+		if (dw.note == IO_OBJECT_NULL &&
+		    fb_devnode(svc, path, sizeof(path)) &&
+		    strcmp(path, dw.path) == 0 &&
+		    IOServiceAddInterestNotification(dw.port, svc,
+		    kIOGeneralInterest, dw_interest, NULL, &dw.note) !=
+		    KERN_SUCCESS)
+			dw.note = IO_OBJECT_NULL;
+		IOObjectRelease(svc);
+	}
+}
+
+static void
+dw_arm(void *ctx)
+{
+	(void)ctx;
+	dw_matched(NULL, dw.it);
+}
+
+/*
+ * Start following the connectors of the card at path. Returns the file
+ * descriptor the main loop watches for reading, or -1.
+ */
+int
+drm_watch_start(const char *path)
+{
+	kern_return_t kr;
+
+	if (pipe2(dw.pipe, O_CLOEXEC | O_NONBLOCK) != 0) {
+		dw.pipe[0] = dw.pipe[1] = -1;
+		return -1;
+	}
+	strlcpy(dw.path, path, sizeof(dw.path));
+	dw.q = dispatch_queue_create("org.nextbsd.windowserver.hotplug",
+	    NULL);
+	dw.port = IONotificationPortCreate(kIOMainPortDefault);
+	if (dw.q == NULL || dw.port == NULL)
+		goto fail;
+	IONotificationPortSetDispatchQueue(dw.port, dw.q);
+	kr = IOServiceAddMatchingNotification(dw.port,
+	    kIOFirstMatchNotification, IOServiceMatching(FB_CLASS),
+	    dw_matched, NULL, &dw.it);
+	if (kr != KERN_SUCCESS)
+		goto fail;
+	dispatch_sync_f(dw.q, NULL, dw_arm);
+	if (dw.note == IO_OBJECT_NULL) {
+		ws_warn("%s: no IOFramebuffer to follow", path);
+		goto fail;
+	}
+	return dw.pipe[0];
+fail:
+	drm_watch_stop();
+	return -1;
+}
+
+/* Called from the main loop when the pipe is readable. */
+void
+drm_watch_drain(void)
+{
+	char buf[64];
+
+	while (read(dw.pipe[0], buf, sizeof(buf)) > 0)
+		;
+}
+
+static void
+dw_disarm(void *ctx)
+{
+	(void)ctx;
+	if (dw.note != IO_OBJECT_NULL)
+		IOObjectRelease(dw.note);
+	dw.note = IO_OBJECT_NULL;
+	if (dw.it != IO_OBJECT_NULL)
+		IOObjectRelease(dw.it);
+	dw.it = IO_OBJECT_NULL;
+}
+
+void
+drm_watch_stop(void)
+{
+	if (dw.q != NULL)
+		dispatch_sync_f(dw.q, NULL, dw_disarm);
+	if (dw.port != NULL)
+		IONotificationPortDestroy(dw.port);
+	dw.port = NULL;
+	if (dw.q != NULL)
+		dispatch_release(dw.q);
+	dw.q = NULL;
+	if (dw.pipe[0] >= 0)
+		close(dw.pipe[0]);
+	if (dw.pipe[1] >= 0)
+		close(dw.pipe[1]);
+	dw.pipe[0] = dw.pipe[1] = -1;
+}
