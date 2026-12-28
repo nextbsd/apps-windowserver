@@ -276,22 +276,17 @@ settings_reload_system(struct ws_server *srv)
  * login panel has the last user's keyboard on top of them.
  */
 void
-settings_housekeeping(struct ws_server *srv)
+settings_console_changed(struct ws_server *srv)
 {
 	struct ws_config next;
 	bool any = false;
 	uid_t now;
 	int i;
 
-	if (!login_kb_loaded) {
-		/* Here rather than at start: the keymap exists by now, so
-		   one that won't compile leaves the one there is. */
-		login_kb_load(srv);
-		login_kb_loaded = true;
-	}
 	for (i = 0; i < config_nkeys(); i++)
 		any |= srv->session_set[i];
 	now = console_uid();
+	ws_debug("console user: %d", (int)now);
 	if (any && now != srv->session_uid) {
 		ws_info("console user changed (%d -> %d): back to the "
 		    "system's settings", (int)srv->session_uid, (int)now);
@@ -303,6 +298,23 @@ settings_housekeeping(struct ws_server *srv)
 	at_login = now == (uid_t)-1;
 	compose_now(&srv->base, &srv->session, srv->session_set, &next);
 	apply(srv, &next);
+}
+
+/*
+ * Once the server is up: the login keymap (only now, so a keymap that
+ * won't compile leaves the one the keyboard already has), then the
+ * settings of whoever is at the console already (a WindowServer launchd
+ * restarted mid-session). Later changes of console user arrive from
+ * configd (events.c).
+ */
+void
+settings_start(struct ws_server *srv)
+{
+	if (!login_kb_loaded) {
+		login_kb_load(srv);
+		login_kb_loaded = true;
+	}
+	settings_console_changed(srv);
 }
 
 /* ---- WS_MSG_SET_SETTINGS ---- */

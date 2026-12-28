@@ -2387,6 +2387,43 @@ kelvin_rgb(double k, double *r, double *g, double *b)
 }
 
 /* Put Night Shift's warmth for now on every display (when it changed). */
+/*
+ * Arm TIMER_NIGHT_SHIFT for the next moment the strength changes: each
+ * second of the one-minute fades, else the start of the next fade, the
+ * schedule's from or to minute. Nothing when Night Shift is Off or On.
+ * Every display_night_shift() re-arms it, so a settings or display change
+ * keeps it right.
+ */
+static void
+night_arm(struct ws_server *srv)
+{
+	const struct ws_config *cfg = &srv->cfg;
+	int from, to, now, in, len, mins;
+	struct tm tm;
+	time_t t;
+
+	if (srv->headless || strcasecmp(cfg->night_shift, "Schedule") != 0 ||
+	    !parse_schedule(cfg->night_shift_schedule, &from, &to) ||
+	    from == to) {
+		ws_timer_cancel(srv, TIMER_NIGHT_SHIFT);
+		return;
+	}
+	t = time(NULL);
+	localtime_r(&t, &tm);
+	now = tm.tm_hour * 60 + tm.tm_min;
+	len = (to - from + 1440) % 1440;
+	in = (now - from + 1440) % 1440;
+	if (in == 0 || (in < len && len - in == 1)) {
+		/* fading: once a second, to the minute's end */
+		ws_timer_set(srv, TIMER_NIGHT_SHIFT, 1000, true);
+		return;
+	}
+	/* minutes to the next boundary, from the start of this minute */
+	mins = in < len ? len - 1 - in : 1440 - in;
+	ws_timer_set(srv, TIMER_NIGHT_SHIFT,
+	    (mins * 60 - tm.tm_sec) * 1000, true);
+}
+
 void
 display_night_shift(struct ws_server *srv)
 {
@@ -2394,6 +2431,7 @@ display_night_shift(struct ws_server *srv)
 	double s, k, r, g, b, r0, g0, b0;
 	unsigned i;
 
+	night_arm(srv);
 	if (srv->output == NULL || srv->output->gamma == NULL)
 		return;
 	s = night_strength(srv);
@@ -2420,18 +2458,6 @@ display_night_shift(struct ws_server *srv)
 }
 
 /* ---- display sleep ---- */
-
-#define DISPLAY_STATUS_KEY	"com.apple.iokit.hid.displayStatus"
-
-/*
- * libnotify (-lnotify). The installed <notify.h> includes <os/base.h>,
- * which isn't installed, so the three calls used are declared here, as
- * notify.h declares them.
- */
-#define NOTIFY_STATUS_OK	0
-uint32_t notify_register_check(const char *, int *);
-uint32_t notify_check(int, int *);
-uint32_t notify_get_state(int, uint64_t *);
 
 /* Turn every display off (asleep) or on again. */
 void
@@ -2468,43 +2494,36 @@ display_wake_input(struct ws_server *srv)
 		display_sleep(srv, false);
 }
 
-/* powerd's display state: follow it when it changes. */
-static void
-display_status_check(struct ws_server *srv)
+/*
+ * powerd's display state, as WindowServer starts (events.c registers the
+ * notification): taken as the baseline, not acted on. A WindowServer that
+ * launchd restarts after a long idle starts with the displays awake, as on
+ * a Mac. If powerd already says "asleep", WindowServer declares user
+ * activity, so powerd's idle timer starts over and the displays sleep
+ * after the usual idle time from now.
+ */
+void
+display_status_start(struct ws_server *srv)
 {
-	uint64_t state = 1;
-	int changed = 0;
-
 	if (srv->headless)
 		return;
-	if (srv->display_status_token == -2 &&
-	    notify_register_check(DISPLAY_STATUS_KEY,
-	    &srv->display_status_token) != NOTIFY_STATUS_OK) {
-		srv->display_status_token = -1;
-		ws_warn("notify(3) %s: can't register; the displays never "
-		    "sleep", DISPLAY_STATUS_KEY);
-	}
-	if (srv->display_status_token < 0 ||
-	    notify_check(srv->display_status_token, &changed) !=
-	    NOTIFY_STATUS_OK || !changed ||
-	    notify_get_state(srv->display_status_token, &state) !=
-	    NOTIFY_STATUS_OK)
+	srv->display_status_seen = ws_events_display_state();
+	if (srv->display_status_seen == 0)
+		ws_events_declare_activity("WindowServer started");
+}
+
+/* powerd posted its display state (events.c): follow a change. */
+void
+display_status_changed(struct ws_server *srv, int awake)
+{
+	if (srv->headless)
 		return;
 	/* only a change counts: input may have woken the displays while
 	   powerd still says 0 */
-	if ((int)(state != 0) == srv->display_status_seen)
+	if (awake == srv->display_status_seen)
 		return;
-	srv->display_status_seen = state != 0;
-	display_sleep(srv, state == 0);
-}
-
-/* Every couple of seconds (main.c): Night Shift's schedule, and whether
-   the displays should sleep. */
-void
-display_housekeeping(struct ws_server *srv)
-{
-	display_night_shift(srv);
-	display_status_check(srv);
+	srv->display_status_seen = awake;
+	display_sleep(srv, !awake);
 }
 
 /* ---- the lid ---- */

@@ -383,7 +383,18 @@ enum {
 	TIMER_REPAINT,
 	TIMER_DISPLAY_REVERT,
 	TIMER_MENU_BAR,
+	TIMER_NIGHT_SHIFT,	/* one-shot: the next Night Shift change */
 };
+
+/* EVFILT_USER events from the notification queue (events.c). */
+enum {
+	WS_EV_DISPLAY_STATUS = 0xd5701,	/* powerd's display state posted */
+	WS_EV_CONSOLE_USER,		/* configd: State:/Users/ConsoleUser */
+	WS_EV_CLOCK,			/* the clock was set, or the zone */
+};
+#define WS_DISPLAY_STATUS_KEY	"com.apple.iokit.hid.displayStatus"
+#define WS_CLOCK_SET_KEY	"com.apple.system.clock_set"
+#define WS_TIME_ZONE_KEY	"com.apple.system.timezone"
 
 /* The window overview (overview.c). */
 struct ws_overview_item {
@@ -840,8 +851,6 @@ struct ws_server {
 	   said the display should sleep, until it says otherwise or input
 	   comes */
 	bool		displays_asleep;
-	int		display_status_token;	/* notify(3); -2 = not yet,
-						   -1 = none */
 	int		display_status_seen;	/* its last state, -1 = none */
 	bool		started;	/* the compositor has images: display
 					   changes go all the way */
@@ -1102,7 +1111,8 @@ void	display_list_modes(struct ws_server *srv, struct ws_client *c,
 int	display_configure(struct ws_server *srv, const ws_req_display_t *m);
 void	display_revert_fire(struct ws_server *srv);
 int	display_inject(struct ws_server *srv, const ws_req_inject_t *m);
-void	display_housekeeping(struct ws_server *srv);
+void	display_status_start(struct ws_server *srv);
+void	display_status_changed(struct ws_server *srv, int awake);
 bool	display_shows(const struct ws_display *d);
 struct ws_display *display_at(struct ws_server *srv, double x, double y);
 void	display_clamp(struct ws_server *srv, double *x, double *y);
@@ -1135,6 +1145,8 @@ void	client_writable(struct ws_server *srv, struct ws_client *c);
 void	client_destroy(struct ws_server *srv, struct ws_client *c);
 void	clients_reap(struct ws_server *srv);
 void	clients_housekeeping(struct ws_server *srv);
+void	ws_deadlines_arm(struct ws_server *srv);	/* main.c */
+uint64_t clients_next_deadline(struct ws_server *srv);
 struct ws_client *client_lookup(struct ws_server *srv, uint32_t id);
 struct ws_buffer *client_buffer(struct ws_client *c, uint32_t id);
 void	buffer_unref(struct ws_server *srv, struct ws_buffer *b);
@@ -1329,6 +1341,7 @@ void	capture_screen_damage(struct ws_server *srv,
 	    const pixman_region32_t *region);
 void	capture_flush(struct ws_server *srv);
 void	capture_housekeeping(struct ws_server *srv);
+uint64_t capture_next_deadline(struct ws_server *srv);
 void	capture_indicator_rects(struct ws_server *srv, ws_rect_t r[4]);
 void	capture_fini(struct ws_server *srv);
 
@@ -1431,7 +1444,15 @@ void	pointer_recheck(struct ws_server *srv);
 /* ---- settings.c ---- */
 void	settings_init(struct ws_server *srv);
 int	settings_reload_system(struct ws_server *srv);
-void	settings_housekeeping(struct ws_server *srv);
+void	settings_start(struct ws_server *srv);
+void	settings_console_changed(struct ws_server *srv);
+
+/* Notifications instead of polling (events.c). */
+struct kevent;
+void	ws_events_start(struct ws_server *srv);
+bool	ws_events_handle(struct ws_server *srv, const struct kevent *kev);
+int	ws_events_display_state(void);
+void	ws_events_declare_activity(const char *why);
 void	settings_set(struct ws_server *srv, struct ws_client *c,
 	    struct ws_mach_item *item);
 void	settings_get(struct ws_server *srv, struct ws_client *c);
