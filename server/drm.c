@@ -1357,43 +1357,23 @@ open_card(const char *path)
 }
 
 /*
- * Wait up to timeout_ms for a card with a connected display (or
- * cfg.drm_device), looking every 200 ms and keeping nothing open. Called
- * before vt_open: at boot launchd starts WindowServer before kextd has
- * loaded the GPU kext (VideoCore6KMS on a Pi 500+ comes about 10 s later).
- * Taking the VT and then exiting would end the boot splash and leave the
- * text console on screen until launchd's respawn (nextbsd/nextbsd#542).
- * Waiting here keeps the splash and its spinner on screen instead.
+ * Has the card at path a connected display with modes? Opens and closes
+ * it, keeping nothing. fbwait.c asks this of each IOFramebuffer's card.
  */
-int
-drm_wait(struct ws_server *srv, int timeout_ms)
+bool
+drm_card_ready(const char *path)
 {
-	char path[64];
-	int fd, i, waited;
+	int fd;
 
-	for (waited = 0;; waited += 200) {
-		fd = -1;
-		if (srv->cfg.drm_device[0] != '\0') {
-			fd = open_card(srv->cfg.drm_device);
-		} else {
-			for (i = 0; i < 16 && fd < 0; i++) {
-				snprintf(path, sizeof(path), "/dev/dri/card%d", i);
-				fd = open_card(path);
-			}
-		}
-		if (fd >= 0) {
-			close(fd);
-			if (waited > 0)
-				ws_info("%s: display ready after %d ms", drm.path,
-				    waited);
-			return 0;
-		}
-		if (waited >= timeout_ms)
-			return -1;
-		if (waited == 0)
-			ws_info("waiting for a DRM device with a connected display");
-		usleep(200 * 1000);
+	fd = open(path, O_RDWR | O_CLOEXEC);
+	if (fd < 0)
+		return false;
+	if (!card_connected(fd)) {
+		close(fd);
+		return false;
 	}
+	close(fd);
+	return true;
 }
 
 /*
@@ -1403,7 +1383,8 @@ drm_wait(struct ws_server *srv, int timeout_ms)
  * master. The displays are turned on by drm_start, once the desktop is
  * laid out (display.c).
  *
- * main() calls drm_wait first, so the GPU kext has had time to attach.
+ * main() calls drm_wait (fbwait.c) first, so a card with a connected
+ * display exists by now.
  */
 int
 drm_open(struct ws_server *srv)
