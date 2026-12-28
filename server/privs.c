@@ -2,10 +2,10 @@
  * Copyright (c) 2026, Joseph Maloney
  * SPDX-License-Identifier: BSD-2-Clause
  *
- * Privilege drop. Started as root, WindowServer opens the DRM card,
- * the active VT and the input devices first, then becomes the
- * _windowserver user in group video. The VT and DRM fds stay open, so
- * it can still give the console back and drop DRM master on exit.
+ * Privilege drop. Started as root, WindowServer opens the DRM card and
+ * the input devices first, then becomes the _windowserver user in group
+ * video. The DRM fd stays open, so it can still drop DRM master on exit,
+ * which gives the screen back to the kernel console (#1073).
  * Input devices that appear later need a devfs rule that lets the
  * _windowserver user open them (a NextBSD packaging task).
  */

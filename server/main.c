@@ -120,9 +120,6 @@ handle_signal(struct ws_server *srv, int sig)
 			ws_warn("snapshot to %s failed: %s",
 			    srv->cfg.snapshot_path, strerror(errno));
 		break;
-	case SIGUSR2:
-		vt_signal(srv);
-		break;
 	case SIGHUP:
 		/* Read the system's settings again, as Darwin daemons do. */
 		ws_info("SIGHUP: reading %s again", srv->config_path);
@@ -201,9 +198,6 @@ handle_kevent(struct ws_server *srv, struct kevent *kev)
 	case SRC_HOTPLUG:
 		drm_hotplug_readable(srv);
 		break;
-	case SRC_TTY:
-		vt_drain(srv);
-		break;
 	default:
 		break;
 	}
@@ -236,7 +230,7 @@ main(int argc, char **argv)
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 },
 	};
-	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGUSR1, SIGUSR2 };
+	static const int sigs[] = { SIGINT, SIGTERM, SIGHUP, SIGUSR1 };
 	struct ws_server *srv = &server;
 	const char *config_path = DEFAULT_CONFIG;
 	const char *opt_socket = NULL, *opt_service = NULL;
@@ -249,7 +243,6 @@ main(int argc, char **argv)
 
 	memset(srv, 0, sizeof(*srv));
 	srv->listen_fd = -1;
-	srv->tty_fd = -1;
 	srv->keymap_fd = -1;
 	srv->next_client_id = 1;
 	srv->display_status_seen = -1;
@@ -325,16 +318,22 @@ main(int argc, char **argv)
 		d->edid_trusted = mm_w != 0;
 		strlcpy(d->connector, "headless", sizeof(d->connector));
 	} else {
-		/* Devices first, while still root. */
-		vt_install_crash_handlers(srv);
-		/* A display before the VT: never take the screen for nothing. */
+		/*
+		 * Devices first, while still root. A display first: never
+		 * take the screen for nothing. There is no VT (#1124): the
+		 * screen is WindowServer's while it is DRM master. The kernel
+		 * console releases it when WindowServer becomes master and
+		 * takes it back when master is dropped or the card is closed,
+		 * crash or SIGKILL included (#1073), as XNU's console does
+		 * for its WindowServer.
+		 */
 		n = drm_wait(srv);
 		if (n != 0) {
 			if (n > 0)
 				status = 0;	/* SIGTERM while waiting */
 			goto out;
 		}
-		if (vt_open(srv) < 0 || drm_open(srv) < 0)
+		if (drm_open(srv) < 0)
 			goto out;
 		if (input_open(srv) < 0)
 			ws_warn("no input devices; continuing without input");
@@ -415,7 +414,6 @@ out:
 	compositor_fini(srv);
 	if (srv->output != NULL && srv->output->shutdown != NULL)
 		srv->output->shutdown(srv);
-	vt_close(srv);
 	input_close(srv);
 	keyboard_fini(srv);
 	socket_cleanup(srv);
