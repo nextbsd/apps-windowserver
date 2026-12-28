@@ -44,9 +44,11 @@ privs_drop(struct ws_server *srv)
 		groups[ngroups++] = pw->pw_gid;
 
 	display_store_chown(srv, pw->pw_uid, groups[0]);
-	if (srv->socket_dir_created &&
-	    chown(srv->socket_dir, pw->pw_uid, groups[0]) < 0)
-		ws_warn("chown %s: %s", srv->socket_dir, strerror(errno));
+	/* The socket is the server's; its directory stays root's
+	   (make_socket_dir()). */
+	if (srv->listen_fd >= 0 &&
+	    chown(srv->socket_path, pw->pw_uid, groups[0]) < 0)
+		ws_warn("chown %s: %s", srv->socket_path, strerror(errno));
 	if (setgroups(ngroups, groups) < 0 || setgid(groups[0]) < 0 ||
 	    setuid(pw->pw_uid) < 0) {
 		ws_err("dropping to %s: %s", srv->cfg.user, strerror(errno));
