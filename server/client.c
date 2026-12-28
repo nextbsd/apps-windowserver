@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,9 +30,20 @@
 
 /* ---- listening socket ---- */
 
+/*
+ * The socket's directory, /var/run/WindowServer when started as root.
+ * As on Darwin (/var/run/mDNSResponder, launchd's sockets), the directory
+ * stays root's for good: it is made once, never handed to the
+ * _windowserver user and never removed, so a WindowServer that launchd
+ * starts again after an exit, a crash or an unload finds it as it left
+ * it (nextbsd/nextbsd#1135). Only the socket inside belongs to the
+ * server's user (privs_drop()). A directory an older WindowServer
+ * handed to that user is taken back.
+ */
 static int
 make_socket_dir(struct ws_server *srv, const char *dir)
 {
+	struct passwd *pw;
 	struct stat st;
 
 	if (mkdir(dir, 0755) == 0) {
@@ -42,6 +54,15 @@ make_socket_dir(struct ws_server *srv, const char *dir)
 	if (errno != EEXIST) {
 		ws_err("mkdir %s: %s", dir, strerror(errno));
 		return -1;
+	}
+	if (lstat(dir, &st) == 0 && S_ISDIR(st.st_mode) && geteuid() == 0 &&
+	    st.st_uid != 0 && (pw = getpwnam(srv->cfg.user)) != NULL &&
+	    st.st_uid == pw->pw_uid) {
+		if (chown(dir, 0, 0) < 0 || chmod(dir, 0755) < 0) {
+			ws_err("taking %s back from %s: %s", dir, srv->cfg.user,
+			    strerror(errno));
+			return -1;
+		}
 	}
 	if (lstat(dir, &st) < 0 || !S_ISDIR(st.st_mode) ||
 	    st.st_uid != geteuid()) {
@@ -149,10 +170,11 @@ socket_cleanup(struct ws_server *srv)
 	if (srv->listen_fd >= 0) {
 		close(srv->listen_fd);
 		srv->listen_fd = -1;
-		unlink(srv->socket_path);
+		/* Fails once privileges are dropped; the next start
+		   replaces a stale socket. */
+		(void)unlink(srv->socket_path);
 	}
-	if (srv->socket_dir_created)
-		rmdir(srv->socket_dir);
+	/* The directory stays (make_socket_dir()). */
 }
 
 void
