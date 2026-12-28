@@ -122,8 +122,9 @@ struct ws_config {
 	char	display_default_looks_like[16]; /* Default or WxH: for
 					   displays without the user's
 					   choice */
-	char	display_panel_mode[24];	/* Preferred or WxH[@Hz]: the DRM
-					   mode the panel runs at */
+	char	display_panel_mode[24];	/* Preferred (the boot mode, else
+					   the EDID's), EDID or WxH[@Hz]:
+					   the DRM mode the panel runs at */
 	char	display_store[128];	/* where the per-display choices
 					   are kept */
 	/* Night Shift (display.c) */
@@ -754,7 +755,9 @@ struct ws_input_device {
 struct ws_panel_mode {
 	uint32_t	w, h;		/* pixels */
 	uint32_t	mhz;		/* refresh, 60000 = 60 Hz */
-	bool		preferred;
+	bool		preferred;	/* the EDID's */
+	bool		boot;		/* the firmware left the display in
+					   it (E93): the default mode */
 	bool		interlaced;
 };
 

@@ -168,9 +168,12 @@
 	     "looks like" size for displays the user hasn't picked one for
 	     in Displays (sizes that aren't the panel divided by 2 are drawn
 	     at 2x and scaled to the panel). The user's picks are kept per
-	     display in DisplayStore. DisplayPanelMode Preferred, or WxH or
-	     WxH@Hz: the mode the panel runs at. wsctl display shows and
-	     sets them. -->
+	     display in DisplayStore. DisplayPanelMode: the mode the panel
+	     runs at. Preferred (or Default) is the display's default, the
+	     XNU way: the mode the firmware left it in, adopted with no
+	     modeset, else the EDID's preferred mode. EDID always takes the
+	     EDID's preferred mode; WxH or WxH@Hz that mode. wsctl display
+	     shows and sets them. -->
 	<key>DisplayScale</key>
 	<string>Auto</string>
 	<key>DisplayDefaultLooksLike</key>

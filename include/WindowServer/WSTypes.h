@@ -660,8 +660,9 @@ typedef struct ws_display_info {
 /* ws_display_mode_t.flags */
 #define WS_DISPLAY_MODE_CURRENT	0x0001	/* in use */
 #define WS_DISPLAY_MODE_DEFAULT	0x0002	/* LOOKS_LIKE: the display's default;
-					   PANEL: the display's preferred
-					   mode */
+					   PANEL: the display's default
+					   mode (the boot mode, else the
+					   EDID's preferred) */
 #define WS_DISPLAY_MODE_INTERLACED 0x0004 /* PANEL */
 #define WS_DISPLAY_MODE_CHOSEN	0x0008	/* LOOKS_LIKE, CURRENT: the user's
 					   choice; without it the display

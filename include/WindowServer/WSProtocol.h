@@ -729,7 +729,8 @@ typedef struct ws_req_cursor {
  *     Dock); a display plugged in goes to its right, tops aligned, and
  *     extends the desktop;
  *   - each display gets its own default "looks like" size (2x HiDPI,
- *     1x otherwise) and its preferred mode;
+ *     1x otherwise) and its default mode: the one the firmware left it
+ *     in (no modeset at start, as XNU), else its EDID's preferred mode;
  *   - the arrangement (places, main display, mirroring) is kept per set
  *     of displays, by EDID, and the same set comes back arranged as it
  *     was; each display's "looks like" size and mode are kept per
@@ -1441,7 +1442,8 @@ enum {
 					   display's default */
 	WS_DISPLAY_SET_MODE,		/* width x height pixels at
 					   refresh_mhz (0: the highest); 0 x 0:
-					   the display's preferred mode */
+					   the display's default mode (the
+					   boot mode, else the preferred) */
 	WS_DISPLAY_SET_ORIGIN,		/* x, y points: where the display's
 					   top-left corner goes; the others
 					   stay, and it is moved to touch them

@@ -1296,6 +1296,28 @@ display_list(struct ws_server *srv, struct ws_client *c)
 	client_send(srv, c, &ev, -1);
 }
 
+/*
+ * d's default panel mode, the XNU way (E93): the one the firmware left
+ * it in, adopted as it is, so there is no modeset at start; else the
+ * EDID's preferred mode; else the first. Displays shows it as the
+ * default.
+ */
+static const struct ws_panel_mode *
+panel_default(const struct ws_display *d)
+{
+	unsigned i;
+
+	if (d->npanel == 0)
+		return NULL;
+	for (i = 0; i < d->npanel; i++)
+		if (d->panel[i].boot)
+			return &d->panel[i];
+	for (i = 0; i < d->npanel; i++)
+		if (d->panel[i].preferred)
+			return &d->panel[i];
+	return &d->panel[0];
+}
+
 /* WS_MSG_LIST_DISPLAY_MODES: "looks like" sizes, then modes, largest
    first. */
 void
@@ -1303,6 +1325,7 @@ display_list_modes(struct ws_server *srv, struct ws_client *c, uint32_t id)
 {
 	struct ws_display *d = display_lookup(srv, id);
 	uint32_t w, h, s;
+	const struct ws_panel_mode *def;
 	unsigned i, j, order[WS_MAX_PANEL_MODES], t;
 	ws_event_t ev;
 
@@ -1331,6 +1354,7 @@ display_list_modes(struct ws_server *srv, struct ws_client *c, uint32_t id)
 		}
 		client_send(srv, c, &ev, -1);
 	}
+	def = panel_default(d);
 	for (i = 0; i < d->npanel; i++)
 		order[i] = i;
 	for (i = 1; i < d->npanel; i++)
@@ -1365,7 +1389,10 @@ display_list_modes(struct ws_server *srv, struct ws_client *c, uint32_t id)
 		ev.u.display_mode.width = pm->w;
 		ev.u.display_mode.height = pm->h;
 		ev.u.display_mode.refresh_mhz = pm->mhz;
-		if (pm->preferred)
+		/* the default, or a twin of it skipped above */
+		if (def != NULL && def->w == pm->w && def->h == pm->h &&
+		    def->mhz / 1000 == pm->mhz / 1000 &&
+		    def->interlaced == pm->interlaced)
 			ev.u.display_mode.flags |= WS_DISPLAY_MODE_DEFAULT;
 		if (pm->interlaced)
 			ev.u.display_mode.flags |= WS_DISPLAY_MODE_INTERLACED;
@@ -1380,23 +1407,20 @@ display_list_modes(struct ws_server *srv, struct ws_client *c, uint32_t id)
 
 /* ---- the mode in effect ---- */
 
-/* The panel mode d runs at: the user's, else the preferred one. */
+/*
+ * The panel mode d runs at: the user's, else the system's
+ * (DisplayPanelMode), else the default: panel_default().
+ */
 static void
 panel_mode_pick(struct ws_server *srv, struct ws_display *d)
 {
-	const struct ws_panel_mode *pm = NULL;
+	const struct ws_panel_mode *pm;
 	unsigned i, w = 0, h = 0, hz = 0;
 	int n;
 
 	if (d->npanel == 0)
 		return;		/* headless: the panel is what it is */
-	for (i = 0; i < d->npanel; i++)
-		if (d->panel[i].preferred) {
-			pm = &d->panel[i];
-			break;
-		}
-	if (pm == NULL)
-		pm = &d->panel[0];
+	pm = panel_default(d);
 	if (d->want_w != 0) {
 		for (i = 0; i < d->npanel; i++)
 			if (d->panel[i].w == d->want_w &&
@@ -1410,7 +1434,14 @@ panel_mode_pick(struct ws_server *srv, struct ws_display *d)
 		/* DisplayPanelMode: the system's mode for the main display */
 		const char *v = srv->cfg.display_panel_mode;
 
-		if (v[0] != '\0' && strcasecmp(v, "Preferred") != 0) {
+		if (strcasecmp(v, "EDID") == 0) {
+			for (i = 0; i < d->npanel; i++)
+				if (d->panel[i].preferred) {
+					pm = &d->panel[i];
+					break;
+				}
+		} else if (v[0] != '\0' && strcasecmp(v, "Preferred") != 0 &&
+		    strcasecmp(v, "Default") != 0) {
 			n = sscanf(v, "%ux%u@%u", &w, &h, &hz);
 			for (i = 0; n >= 2 && i < d->npanel; i++)
 				if (d->panel[i].w == w && d->panel[i].h == h &&
@@ -2147,7 +2178,7 @@ display_configure(struct ws_server *srv, const ws_req_display_t *m)
 		    d->want_mhz);
 		(void)store_put(srv, key, d->want_w ? val : NULL);
 		ws_info("display %s: mode %s", d->connector,
-		    d->want_w ? val : "preferred");
+		    d->want_w ? val : "default");
 		force = true;
 		break;
 	case WS_DISPLAY_SET_ORIGIN: {

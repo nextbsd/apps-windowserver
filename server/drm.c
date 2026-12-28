@@ -62,6 +62,8 @@ struct drm_output {
 	uint32_t	crtc_id;
 	uint32_t	crtc_index;
 	drmModeModeInfo	mode;
+	drmModeModeInfo	boot_mode;	/* the firmware's, if has_boot_mode */
+	bool		has_boot_mode;
 	drmModeCrtc	*saved_crtc;
 	struct drm_fb	fb[2];
 	int		front;
@@ -183,10 +185,65 @@ mode_mhz(const drmModeModeInfo *m)
 	return m->vrefresh * 1000;
 }
 
-/* d's modes from the connector. */
+static bool
+same_mode(const drmModeModeInfo *a, const drmModeModeInfo *b)
+{
+	return a->hdisplay == b->hdisplay && a->vdisplay == b->vdisplay &&
+	    mode_mhz(a) == mode_mhz(b) &&
+	    (a->flags & DRM_MODE_FLAG_INTERLACE) ==
+	    (b->flags & DRM_MODE_FLAG_INTERLACE);
+}
+
+/*
+ * The mode the firmware (or the boot loader) left the connector in, as
+ * XNU's IOFramebuffer adopts the booter's mode (E93): the CRTC of the
+ * connector's encoder, if it is lit. Read once, when WindowServer first
+ * sees the display, before it touches the CRTC. A WindowServer started
+ * again after a clean exit finds the boot mode again (it puts the
+ * console's CRTC back as it found it); a display plugged in later has no
+ * lit CRTC and no boot mode.
+ */
+static void
+read_boot_mode(drmModeConnector *conn, struct drm_output *o)
+{
+	drmModeEncoder *enc;
+	drmModeCrtc *crtc;
+
+	o->has_boot_mode = false;
+	if (conn->encoder_id == 0 ||
+	    (enc = drmModeGetEncoder(drm.fd, conn->encoder_id)) == NULL)
+		return;
+	crtc = enc->crtc_id != 0 ? drmModeGetCrtc(drm.fd, enc->crtc_id) :
+	    NULL;
+	drmModeFreeEncoder(enc);
+	if (crtc == NULL)
+		return;
+	if (crtc->mode_valid && crtc->buffer_id != 0 &&
+	    crtc->mode.hdisplay != 0 && crtc->mode.vdisplay != 0) {
+		o->boot_mode = crtc->mode;
+		o->has_boot_mode = true;
+	}
+	drmModeFreeCrtc(crtc);
+}
+
+static void
+panel_mode_from(struct ws_panel_mode *pm, const drmModeModeInfo *m)
+{
+	pm->w = m->hdisplay;
+	pm->h = m->vdisplay;
+	pm->mhz = mode_mhz(m);
+	pm->preferred = (m->type & DRM_MODE_TYPE_PREFERRED) != 0;
+	pm->boot = false;
+	pm->interlaced = (m->flags & DRM_MODE_FLAG_INTERLACE) != 0;
+}
+
+/* d's modes from the connector, the boot mode marked (added if the
+   connector doesn't list it). */
 static void
 read_modes(drmModeConnector *conn, struct ws_display *d)
 {
+	struct drm_output *o = OUT(d);
+	bool boot_seen = false;
 	int j;
 
 	d->npanel = 0;
@@ -194,13 +251,20 @@ read_modes(drmModeConnector *conn, struct ws_display *d)
 	    j++) {
 		struct ws_panel_mode *pm = &d->panel[d->npanel++];
 
-		pm->w = conn->modes[j].hdisplay;
-		pm->h = conn->modes[j].vdisplay;
-		pm->mhz = mode_mhz(&conn->modes[j]);
-		pm->preferred = (conn->modes[j].type &
-		    DRM_MODE_TYPE_PREFERRED) != 0;
-		pm->interlaced = (conn->modes[j].flags &
-		    DRM_MODE_FLAG_INTERLACE) != 0;
+		panel_mode_from(pm, &conn->modes[j]);
+		if (o != NULL && o->has_boot_mode && !boot_seen &&
+		    same_mode(&conn->modes[j], &o->boot_mode))
+			pm->boot = boot_seen = true;
+	}
+	if (o != NULL && o->has_boot_mode && !boot_seen) {
+		struct ws_panel_mode *pm;
+
+		if (d->npanel == WS_MAX_PANEL_MODES)
+			d->npanel--;
+		pm = &d->panel[d->npanel++];
+		panel_mode_from(pm, &o->boot_mode);
+		pm->preferred = false;
+		pm->boot = true;
 	}
 }
 
@@ -313,9 +377,15 @@ display_for(struct ws_server *srv, drmModeConnector *conn)
 	if (d->edid_id[0] == '\0')
 		snprintf(d->edid_id, sizeof(d->edid_id), "unknown-%s",
 		    d->connector);
+	read_boot_mode(conn, o);
 	read_modes(conn, d);
 	ws_info("display %s connected: %u modes%s", d->connector, d->npanel,
 	    d->builtin ? ", built in" : "");
+	if (o->has_boot_mode)
+		ws_info("display %s: boot mode %ux%u@%u.%02u", d->connector,
+		    o->boot_mode.hdisplay, o->boot_mode.vdisplay,
+		    mode_mhz(&o->boot_mode) / 1000,
+		    mode_mhz(&o->boot_mode) % 1000 / 10);
 	return d;
 }
 
@@ -608,6 +678,15 @@ find_mode(struct ws_display *d, drmModeModeInfo *out)
 	drmModeConnector *conn;
 	int j, best = -1;
 
+	/* the boot mode's own timings: the first frame then only changes
+	   the framebuffer, never the mode (E93) */
+	if (OUT(d)->has_boot_mode &&
+	    OUT(d)->boot_mode.hdisplay == d->panel_width &&
+	    OUT(d)->boot_mode.vdisplay == d->panel_height &&
+	    mode_mhz(&OUT(d)->boot_mode) == d->refresh_mhz) {
+		*out = OUT(d)->boot_mode;
+		return true;
+	}
 	conn = drmModeGetConnectorCurrent(drm.fd, OUT(d)->connector_id);
 	if (conn == NULL)
 		return false;
