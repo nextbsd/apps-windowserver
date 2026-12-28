@@ -82,7 +82,7 @@ usage(void)
 	    "       wsctl displays          (every display: id, place, mode)\n"
 	    "       wsctl displays modes ID (its \"looks like\" sizes and modes)\n"
 	    "       wsctl displays ID looks-like WxH|default [confirm]\n"
-	    "       wsctl displays ID mode WxH[@HZ]|preferred [confirm]\n"
+	    "       wsctl displays ID mode WxH[@HZ]|default [confirm]\n"
 	    "       wsctl displays ID origin X,Y | main | mirror ID|off\n"
 	    "       wsctl displays keep|revert (the change made with confirm)\n"
 	    "       wsctl displays plug WxH [MMxMM [EDID]] | unplug ID\n"
@@ -965,7 +965,8 @@ displays_cmd(ws_connection_t *c, int argc, char **argv)
 				usage();
 			r = ws_display_set_looks_like(c, id, w, h, flags);
 		} else if (strcmp(what, "mode") == 0) {
-			if (strcasecmp(argv[4], "preferred") == 0)
+			if (strcasecmp(argv[4], "default") == 0 ||
+			    strcasecmp(argv[4], "preferred") == 0)
 				w = h = 0;
 			else if (sscanf(argv[4], "%ux%u@%u", &w, &h, &hz) < 2)
 				usage();
