@@ -46,10 +46,13 @@
 #include <sys/types.h>
 #include <sys/event.h>
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -129,9 +132,18 @@ fb_matched(void *refcon, io_iterator_t it)
 	IONotificationPortRef port = refcon;
 	io_object_t svc;
 
+	char path[64];
+
 	while ((svc = IOIteratorNext(it)) != IO_OBJECT_NULL) {
-		/* Interest first, so a connect after the check isn't missed. */
+		/*
+		 * Interest first, so a connect after the check isn't missed.
+		 * Only on the entries with a card to open: a CRTC's
+		 * IOFramebuffer (drm.ko's bridge, graphics#131) or
+		 * IOBootFramebuffer has none, and a watch there would only
+		 * hold its connect counter until this wait ends.
+		 */
 		if (!fw.found && fw.nnotes < FB_MAX &&
+		    fb_devnode(svc, path, sizeof(path)) &&
 		    IOServiceAddInterestNotification(port, svc,
 		    kIOGeneralInterest, fb_interest, NULL,
 		    &fw.notes[fw.nnotes]) == KERN_SUCCESS)
@@ -290,24 +302,91 @@ drm_wait(struct ws_server *srv)
  * full pipe means a change is already pending, so bursts coalesce. The
  * main loop then probes the connectors once. Nothing is checked on a
  * timer.
+ *
+ * The IOFramebuffer's connect counter (nextbsd/nextbsd#1066) also sends
+ * kIOMessageServiceIsSuspended, argument[0] = 1 and argument[1] its
+ * reference, for each display change, and holds the next one until a
+ * client acknowledges it. As XNU's WindowServer answers IOFramebuffer's
+ * connect change only once it has re-read the connection and the modes,
+ * the callback keeps the reference and wakes the main loop the same way;
+ * the main loop probes, lays the desktop out, and only then calls
+ * drm_watch_acknowledge(). Changes that arrive meanwhile reach us as one
+ * follow-up.
  */
 static struct {
 	IONotificationPortRef	port;
 	dispatch_queue_t	q;
 	io_iterator_t		it;
 	io_object_t		note;
+	io_service_t		svc;	/* the card's IOFramebuffer, retained */
 	char			path[64];
 	int			pipe[2];
+	_Atomic uint64_t	ack_ref; /* outstanding connect change */
+	atomic_bool		ack_due;
 } dw = { .pipe = { -1, -1 } };
+
+/*
+ * IOServiceAcknowledgeNotification, looked up at run time: a libIOKit from
+ * before nextbsd-userland#795 has none, and then nothing is acknowledged,
+ * as before. (A weak reference doesn't do: linking against such a
+ * libIOKit resolves it to NULL for good.)
+ */
+typedef kern_return_t (*ws_ack_fn)(io_service_t, uint64_t);
+
+static ws_ack_fn
+ws_ack_lookup(void)
+{
+	static ws_ack_fn fn;
+	static bool looked;
+
+	if (!looked) {
+		fn = (ws_ack_fn)dlsym(RTLD_DEFAULT,
+		    "IOServiceAcknowledgeNotification");
+		looked = true;
+	}
+	return fn;
+}
 
 static void
 dw_interest(void *refcon, io_service_t svc, natural_t type, void *arg)
 {
+	IOServiceInterestMessageArgument *a = arg;
+
 	(void)refcon;
 	(void)svc;
-	(void)arg;
-	if (type == kIOMessageServicePropertyChange)
+	if (type == kIOMessageServiceIsSuspended && a != NULL &&
+	    a->argument[0] == 1) {
+		atomic_store(&dw.ack_ref, a->argument[1]);
+		atomic_store(&dw.ack_due, true);
 		(void)write(dw.pipe[1], "h", 1);
+	} else if (type == kIOMessageServicePropertyChange)
+		(void)write(dw.pipe[1], "h", 1);
+}
+
+/*
+ * Called by the main loop once it has probed the connectors after a
+ * change: acknowledge the IOFramebuffer's outstanding connect change, if
+ * there is one, so the kernel can send the next.
+ */
+void
+drm_watch_acknowledge(void)
+{
+	ws_ack_fn ack;
+	kern_return_t kr;
+	uint64_t ref;
+
+	if (!atomic_exchange(&dw.ack_due, false))
+		return;
+	ref = atomic_load(&dw.ack_ref);
+	if (dw.svc == IO_OBJECT_NULL || (ack = ws_ack_lookup()) == NULL)
+		return;
+	kr = ack(dw.svc, ref);
+	if (kr != KERN_SUCCESS)
+		ws_warn("%s: acknowledging connect change %llu: 0x%x",
+		    dw.path, (unsigned long long)ref, (unsigned)kr);
+	else
+		ws_debug("%s: acknowledged connect change %llu", dw.path,
+		    (unsigned long long)ref);
 }
 
 static void
@@ -325,6 +404,11 @@ dw_matched(void *refcon, io_iterator_t it)
 		    kIOGeneralInterest, dw_interest, NULL, &dw.note) !=
 		    KERN_SUCCESS)
 			dw.note = IO_OBJECT_NULL;
+		else if (dw.note != IO_OBJECT_NULL &&
+		    dw.svc == IO_OBJECT_NULL) {
+			IOObjectRetain(svc);
+			dw.svc = svc;
+		}
 		IOObjectRelease(svc);
 	}
 }
@@ -389,6 +473,10 @@ dw_disarm(void *ctx)
 	if (dw.note != IO_OBJECT_NULL)
 		IOObjectRelease(dw.note);
 	dw.note = IO_OBJECT_NULL;
+	if (dw.svc != IO_OBJECT_NULL)
+		IOObjectRelease(dw.svc);
+	dw.svc = IO_OBJECT_NULL;
+	atomic_store(&dw.ack_due, false);
 	if (dw.it != IO_OBJECT_NULL)
 		IOObjectRelease(dw.it);
 	dw.it = IO_OBJECT_NULL;
