@@ -26,10 +26,16 @@
  * Each time, the entry's /dev/dri/cardN is opened to see whether it has a
  * connected display with modes; the first that has one (or cfg.drm_device,
  * when set) is the one. Until then the main thread sleeps in kevent() on
- * the server's kqueue and the kernel's Mach message wakes it (the callback
- * triggers an EVFILT_USER event): no polling, no timeout. The same kqueue
- * carries the signals main() watches, so a SIGTERM from launchd ends the
- * wait too. The splash and its spinner stay on screen meanwhile.
+ * a kqueue of its own and the kernel's Mach message wakes it (the callback
+ * triggers an EVFILT_USER event): no polling, no timeout. That kqueue also
+ * watches SIGTERM and SIGINT, so a SIGTERM from launchd ends the wait too.
+ * It must not be the server's: the server's kqueue already carries the
+ * client socket and the Mach service port, and a client connecting before
+ * there is a display (loginwindow, the Dock) left them readable, so
+ * kevent() returned at once, forever: the wait spun at 100% CPU, measured
+ * on a Pi 500+ with VideoCore6KMS loaded two minutes late. Those clients
+ * are served once the display is up. The splash and its spinner stay on
+ * screen meanwhile.
  */
 
 #include <IOKit/IOKitLib.h>
@@ -57,6 +63,7 @@
 
 static struct {
 	struct ws_server	*srv;
+	int			kq;	/* drm_wait()'s own */
 	bool			found;
 	char			path[64];
 	io_object_t		notes[FB_MAX];
@@ -104,7 +111,7 @@ fb_check(io_service_t svc)
 	strlcpy(fw.path, path, sizeof(fw.path));
 	fw.found = true;
 	EV_SET(&kev, FB_READY_EV, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
-	(void)kevent(srv->kq, &kev, 1, NULL, 0, NULL);
+	(void)kevent(fw.kq, &kev, 1, NULL, 0, NULL);
 }
 
 static void
@@ -181,11 +188,11 @@ drm_wait(struct ws_server *srv)
 	struct fb_arm a = { NULL, IO_OBJECT_NULL };
 	dispatch_queue_t q;
 	struct timespec t0, t1;
-	struct kevent kev;
+	struct kevent kev, kevs[3];
 	kern_return_t kr;
 	bool found = false, said = false;
 	long ms;
-	int fd, n, quit = 0;
+	int fd, kq, n, quit = 0;
 
 	fd = open("/dev/ioregistry", O_RDONLY | O_CLOEXEC);
 	if (fd < 0) {
@@ -194,17 +201,29 @@ drm_wait(struct ws_server *srv)
 	}
 	close(fd);
 
-	memset(&fw, 0, sizeof(fw));
-	fw.srv = srv;
-	EV_SET(&kev, FB_READY_EV, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
-	if (kevent(srv->kq, &kev, 1, NULL, 0, NULL) < 0) {
-		ws_err("kevent: %s", strerror(errno));
+	/* Only the display and the two signals that end the wait. */
+	kq = kqueue();
+	if (kq < 0) {
+		ws_err("kqueue: %s", strerror(errno));
 		return -1;
 	}
+	EV_SET(&kevs[0], FB_READY_EV, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0,
+	    NULL);
+	EV_SET(&kevs[1], SIGTERM, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+	EV_SET(&kevs[2], SIGINT, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
+	if (kevent(kq, kevs, 3, NULL, 0, NULL) < 0) {
+		ws_err("kevent: %s", strerror(errno));
+		close(kq);
+		return -1;
+	}
+	memset(&fw, 0, sizeof(fw));
+	fw.srv = srv;
+	fw.kq = kq;
 	q = dispatch_queue_create("org.nextbsd.windowserver.fbwait", NULL);
 	a.port = IONotificationPortCreate(kIOMainPortDefault);
 	if (q == NULL || a.port == NULL) {
 		ws_err("can't create an IOKit notification port");
+		close(kq);
 		return -1;
 	}
 	IONotificationPortSetDispatchQueue(a.port, q);
@@ -219,6 +238,7 @@ drm_wait(struct ws_server *srv)
 		ws_err("IOFramebuffer matching notification failed: 0x%x",
 		    (unsigned)kr);
 		IONotificationPortDestroy(a.port);
+		close(kq);
 		return -1;
 	}
 	dispatch_sync_f(q, &a, fb_arm);
@@ -231,7 +251,7 @@ drm_wait(struct ws_server *srv)
 			ws_info("waiting for a display (IOFramebuffer)");
 			said = true;
 		}
-		n = kevent(srv->kq, NULL, 0, &kev, 1, NULL);
+		n = kevent(kq, NULL, 0, &kev, 1, NULL);
 		if (n < 0 && errno != EINTR) {
 			ws_err("kevent: %s", strerror(errno));
 			quit = -1;
@@ -249,8 +269,8 @@ drm_wait(struct ws_server *srv)
 	dispatch_sync_f(q, &a, fb_disarm);
 	IONotificationPortDestroy(a.port);
 	dispatch_release(q);
-	EV_SET(&kev, FB_READY_EV, EVFILT_USER, EV_DELETE, 0, 0, NULL);
-	(void)kevent(srv->kq, &kev, 1, NULL, 0, NULL);
+	fw.kq = -1;
+	close(kq);
 	if (quit != 0)
 		return quit;
 
