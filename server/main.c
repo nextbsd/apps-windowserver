@@ -127,8 +127,6 @@ handle_kevent(struct ws_server *srv, struct kevent *kev)
 		else if (kev->ident == TIMER_HOUSEKEEPING) {
 			clients_housekeeping(srv);
 			settings_housekeeping(srv);
-			if (!srv->headless)
-				drm_housekeeping(srv);
 			display_housekeeping(srv);
 		}
 		else if (kev->ident == TIMER_DISPLAY_REVERT)
