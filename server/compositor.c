@@ -678,7 +678,7 @@ compositor_repaint(struct ws_server *srv)
 	bool async;
 
 	if (!srv->display_active || srv->present_pending || srv->main == NULL ||
-	    srv->displays_asleep)
+	    srv->displays_asleep || srv->console_released)
 		return;
 	pixman_region32_intersect_rect(&srv->damage, &srv->damage, 0, 0,
 	    srv->width, srv->height);

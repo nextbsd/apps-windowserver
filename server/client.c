@@ -800,6 +800,7 @@ client_destroy(struct ws_server *srv, struct ws_client *c)
 	drag_client_gone(srv, c);
 	c->dead = true;
 	capture_client_gone(srv, c);
+	console_client_gone(srv, c);
 	if (srv->kbd_focus == c)
 		srv->kbd_focus = NULL;
 	ws_debug("destroying client %u (%s)", c->id, c->app_name);

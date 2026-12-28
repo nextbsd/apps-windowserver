@@ -367,6 +367,7 @@ min_size(mach_msg_id_t id)
 	case WS_MSG_DOCK_SCREENSHOT_KEYS:
 	case WS_MSG_OVERVIEW:
 	case WS_MSG_SET_KEYBOARD_LAYOUT:
+	case WS_MSG_CONSOLE:
 	case WS_MSG_POINTER_GRAB:
 	case WS_MSG_POINTER_TRACK:
 	case WS_MSG_RESERVE_WINDOW_IDS:
@@ -1021,6 +1022,26 @@ request_handle(struct ws_server *srv, struct ws_mach_item *item)
 	case WS_MSG_LIST_KEYBOARD_LAYOUTS:
 		keyboard_list_layouts(srv, c);
 		break;
+	case WS_MSG_CONSOLE: {
+		int err;
+
+		/* loginwindow's >console: root's control connections */
+		if ((c->flags & WS_CONNECT_CONTROL) == 0 ||
+		    item->sender_euid != 0)
+			err = EPERM;
+		else if (value == WS_CONSOLE_RELEASE)
+			err = console_release(srv, c);
+		else if (value == WS_CONSOLE_ACQUIRE)
+			err = console_acquire(srv);
+		else
+			err = EINVAL;
+		if (want_reply)
+			reply_status(item, h->seq, err);
+		else if (err != 0)
+			client_error(srv, c, (uint32_t)id, 0, err,
+			    "console request refused");
+		return;
+	}
 	case WS_MSG_LIST_INPUT_DEVICES:
 		input_list(srv, c);
 		break;

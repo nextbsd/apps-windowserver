@@ -161,8 +161,29 @@ enum {
 	WS_MSG_DOCK_SCREENSHOT_KEYS,	/* ws_req_int_t: 1 = this Dock takes
 					   the screenshot keys, 0 = no
 					   longer */
+	/* root's WS_CONNECT_CONTROL connections, see "Giving the screen to
+	   the console" */
+	WS_MSG_CONSOLE,			/* sync, ws_req_int_t:
+					   WS_CONSOLE_RELEASE or
+					   WS_CONSOLE_ACQUIRE */
 	WS_MSG_LAST
 };
+
+/*
+ * Giving the screen to the console (WS_MSG_CONSOLE), for loginwindow's
+ * >console (nextbsd/nextbsd#1125). WS_CONSOLE_RELEASE: WindowServer
+ * waits for the frame in flight, puts each display's CRTC back as the
+ * console had it, and drops DRM master, so the kernel console takes the
+ * screen back (kPEAcquireScreen, nextbsd/nextbsd#1073). Until it is told
+ * WS_CONSOLE_ACQUIRE it draws nothing, ignores input (the keys are the
+ * text console's) and leaves display sleep and hotplug for later.
+ * WS_CONSOLE_ACQUIRE, or the releasing connection going away (crash
+ * included): it becomes master again, redraws every display and takes
+ * input again. Only root's control connections may ask (EPERM);
+ * headless servers answer ENOTSUP, a second release EBUSY.
+ */
+#define WS_CONSOLE_ACQUIRE	0
+#define WS_CONSOLE_RELEASE	1
 
 #define WS_MAX_DAMAGE_RECTS	16	/* more: send several messages */
 #define WS_MAX_TITLE		256
