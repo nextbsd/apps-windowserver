@@ -49,6 +49,13 @@ typedef void (*ws_event_handler_t)(ws_connection_t *conn,
  * With WS_CONNECT_XKB the connection also gets WS_EVENT_KEYMAP,
  * WS_EVENT_MODIFIERS and WS_EVENT_KEYS_HELD (WSTypes.h). A keymap event
  * carries a descriptor in u.keymap.fd that the handler must close.
+ *
+ * With WS_CONNECT_WAIT the call waits for the server however long it
+ * takes to start: launchd holds the service's port from boot, the hello
+ * queues there, and its reply is awaited with no timeout (loginwindow
+ * at boot). It fails with ENOENT if no job declares the service, and
+ * with EPIPE if the server dies holding the hello. Without it the hello
+ * times out after ten seconds, as every other request does.
  */
 ws_connection_t *ws_connect(const char *app_name, uint32_t flags);
 ws_connection_t *ws_connect_service(const char *service, const char *app_name,

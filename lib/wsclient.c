@@ -163,8 +163,16 @@ send_oneway(ws_connection_t *c, ws_req_header_t *h)
 	return 0;
 }
 
+/*
+ * Send h and wait for its reply: up to timeout_ms, or with no limit when
+ * timeout_ms is negative. A reply right the server destroyed unanswered
+ * (it died holding the request) comes back as a send-once notification,
+ * which ends the wait with EPIPE, so an unbounded wait can't hang on a
+ * dead server.
+ */
 static int
-send_rpc(ws_connection_t *c, ws_req_header_t *h, ws_reply_t *out)
+send_rpc_wait(ws_connection_t *c, ws_req_header_t *h, ws_reply_t *out,
+    int timeout_ms)
 {
 	union {
 		ws_reply_t	r;
@@ -188,12 +196,18 @@ send_rpc(ws_connection_t *c, ws_req_header_t *h, ws_reply_t *out)
 	}
 	for (;;) {
 		memset(&rb, 0, sizeof(rb));
-		kr = mach_msg(&rb.r.head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
-		    sizeof(rb), c->reply, RPC_TIMEOUT_MS, MACH_PORT_NULL);
+		kr = mach_msg(&rb.r.head, MACH_RCV_MSG |
+		    (timeout_ms >= 0 ? MACH_RCV_TIMEOUT : 0), 0, sizeof(rb),
+		    c->reply, timeout_ms >= 0 ? (mach_msg_timeout_t)timeout_ms :
+		    MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
 		if (kr == MACH_RCV_INTERRUPTED)
 			continue;	/* a signal: wait again (msg_send) */
 		if (kr != MACH_MSG_SUCCESS) {
 			errno = kr_errno(kr);
+			return -1;
+		}
+		if (rb.r.head.msgh_id == MACH_NOTIFY_SEND_ONCE) {
+			errno = EPIPE;	/* the server died with it */
 			return -1;
 		}
 		if (rb.r.head.msgh_size < offsetof(ws_reply_t, u) ||
@@ -208,6 +222,12 @@ send_rpc(ws_connection_t *c, ws_req_header_t *h, ws_reply_t *out)
 		return -1;
 	}
 	return 0;
+}
+
+static int
+send_rpc(ws_connection_t *c, ws_req_header_t *h, ws_reply_t *out)
+{
+	return send_rpc_wait(c, h, out, RPC_TIMEOUT_MS);
 }
 
 static int
@@ -525,7 +545,7 @@ connect_impl(const char *service, const char *app_name, uint32_t flags,
 	}
 
 	req_init(c, &hello.hdr, WS_MSG_HELLO, sizeof(hello), 0);
-	hello.flags = flags;
+	hello.flags = flags & ~WS_CONNECT_WAIT;	/* client side only */
 	hello.reserved = 0;
 	memset(hello.app_name, 0, sizeof(hello.app_name));
 	memset(hello.bundle_id, 0, sizeof(hello.bundle_id));
@@ -534,7 +554,14 @@ connect_impl(const char *service, const char *app_name, uint32_t flags,
 	hello.join_client = join_client;
 	hello.reserved2 = 0;
 	hello.join_token = join_token;
-	if (send_rpc(c, &hello.hdr, &reply) < 0)
+	/*
+	 * launchd holds the service's port from boot (MachServices), so the
+	 * hello queues there until WindowServer checks in and reads it. With
+	 * WS_CONNECT_WAIT the reply is awaited however long that takes, as
+	 * an XNU client waits for its WindowServer; otherwise as any RPC.
+	 */
+	if (send_rpc_wait(c, &hello.hdr, &reply,
+	    (flags & WS_CONNECT_WAIT) ? -1 : RPC_TIMEOUT_MS) < 0)
 		goto fail;
 	c->client_id = reply.u.hello.client_id;
 	c->token = reply.u.hello.token;

@@ -191,6 +191,9 @@ extern "C" {
 					   WS_SERVER_CAPTURE, see "Screen
 					   capture" in WSProtocol.h); not an
 					   app */
+#define WS_CONNECT_WAIT		0x8000	/* client side only, never sent:
+					   wait for the server however long
+					   it takes (see ws_connect) */
 
 /* Server flags in WS_EVENT_WELCOME. */
 #define WS_SERVER_HEADLESS	0x0001
