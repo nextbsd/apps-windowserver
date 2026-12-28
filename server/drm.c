@@ -19,7 +19,9 @@
  * connector change, which WindowServer hears through an IOKit interest
  * notification (fbwait.c, nextbsd/nextbsd#1059). The connectors are then
  * probed again and display.c lays the desktop out anew. Nothing is
- * checked on a timer.
+ * checked on a timer. The IOFramebuffer's kIOMessageServiceIsSuspended
+ * (its connect counter, nextbsd/nextbsd#1066) is acknowledged once that
+ * probe is done.
  *
  * WS_FLIP_STATS=1 logs, every 5 seconds of flipping, how evenly the
  * flips reached the screen (flip_stats), which is how smooth a window
@@ -516,10 +518,13 @@ hotplug(struct ws_server *srv)
 		srv->console_hotplug = true;	/* console_acquire() */
 		return;
 	}
-	if (!probe(srv, true))
-		return;
-	ws_info("displays changed: %u connected", srv->ndisplays);
-	(void)display_apply(srv, true);
+	if (probe(srv, true)) {
+		ws_info("displays changed: %u connected", srv->ndisplays);
+		(void)display_apply(srv, true);
+	}
+	/* The connection and modes are read again: answer the connect
+	 * change, as XNU's WindowServer does (nextbsd/nextbsd#1066). */
+	drm_watch_acknowledge();
 }
 
 void

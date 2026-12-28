@@ -1536,6 +1536,7 @@ extern const struct ws_renderer_ops gles_renderer_ops;
 /* ---- drm.c ---- */
 int	drm_wait(struct ws_server *srv);	/* fbwait.c */
 int	drm_watch_start(const char *path);	/* fbwait.c */
+void	drm_watch_acknowledge(void);		/* fbwait.c */
 void	drm_watch_drain(void);
 void	drm_watch_stop(void);
 bool	drm_card_ready(const char *path);
