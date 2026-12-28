@@ -1452,12 +1452,54 @@ card_connected(int fd)
 	return found;
 }
 
+/*
+ * Cards drm_card_ready() opened while WindowServer waited for a display,
+ * kept open for drm_open(). The first open of a DRM device makes the
+ * opener DRM master, and the platform expert follows DRM masters
+ * (nextbsd-kernel#500): closing a probe's fd was "the last display server
+ * left", and the console blanked the boot splash, measured on a Pi 500+ as
+ * an fbdev buffer that was black three seconds before WindowServer's first
+ * frame. So a probed card stays open, and drm_open() takes that fd: the
+ * device has one master from the probe to the desktop.
+ */
+static struct {
+	char	path[64];
+	int	fd;
+} probed[16];
+static int nprobed;
+
+/* The probe's fd for path, taken out of the list; -1 if there is none. */
+static int
+probed_take(const char *path)
+{
+	int i, fd;
+
+	for (i = 0; i < nprobed; i++) {
+		if (strcmp(probed[i].path, path) != 0)
+			continue;
+		fd = probed[i].fd;
+		probed[i] = probed[--nprobed];
+		return fd;
+	}
+	return -1;
+}
+
+/* Close the probes drm_open() didn't take. */
+static void
+probed_close_all(void)
+{
+	while (nprobed > 0)
+		close(probed[--nprobed].fd);
+}
+
 static int
 open_card(const char *path)
 {
 	int fd;
 
-	fd = open(path, O_RDWR | O_CLOEXEC);
+	fd = probed_take(path);
+	if (fd < 0)
+		fd = open(path, O_RDWR | O_CLOEXEC);
 	if (fd < 0)
 		return -1;
 	if (!card_connected(fd)) {
@@ -1469,23 +1511,31 @@ open_card(const char *path)
 }
 
 /*
- * Has the card at path a connected display with modes? Opens and closes
- * it, keeping nothing. fbwait.c asks this of each IOFramebuffer's card.
+ * Has the card at path a connected display with modes? fbwait.c asks this
+ * of each IOFramebuffer's card, on its notification queue. The card stays
+ * open whatever the answer (see probed[]), so asking again, after a
+ * connect, uses the same fd. drm_wait() has finished with its queue before
+ * drm_open() runs, so the list has one writer at a time.
  */
 bool
 drm_card_ready(const char *path)
 {
 	int fd;
 
-	fd = open(path, O_RDWR | O_CLOEXEC);
+	fd = probed_take(path);
+	if (fd < 0)
+		fd = open(path, O_RDWR | O_CLOEXEC);
 	if (fd < 0)
 		return false;
-	if (!card_connected(fd)) {
+	if (nprobed < (int)(sizeof(probed) / sizeof(probed[0]))) {
+		strlcpy(probed[nprobed].path, path, sizeof(probed[0].path));
+		probed[nprobed].fd = fd;
+		nprobed++;
+	} else {
 		close(fd);
 		return false;
 	}
-	close(fd);
-	return true;
+	return card_connected(fd);
 }
 
 /*
@@ -1515,6 +1565,7 @@ drm_open(struct ws_server *srv)
 			drm.fd = open_card(path);
 		}
 	}
+	probed_close_all();
 	if (drm.fd < 0) {
 		ws_err("no DRM device with a connected display");
 		return -1;
