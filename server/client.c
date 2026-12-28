@@ -183,6 +183,7 @@ socket_accept(struct ws_server *srv)
 		conn->next = srv->conns;
 		srv->conns = conn;
 		ws_kq_add_fd(srv, fd, EVFILT_READ, conn);
+		ws_deadlines_arm(srv);
 	}
 }
 
@@ -878,6 +879,32 @@ clients_reap(struct ws_server *srv)
 	}
 }
 
+uint64_t
+clients_next_deadline(struct ws_server *srv)
+{
+	uint64_t next = 0, t;
+	struct ws_client *c;
+	struct ws_conn *n;
+
+	for (c = srv->clients; c != NULL; c = c->next)
+		if (!c->dead && c->sock < 0) {
+			t = c->hello_usec + AUTH_TIMEOUT_USEC;
+			if (next == 0 || t < next)
+				next = t;
+		}
+	for (n = srv->conns; n != NULL; n = n->next)
+		if (!n->dead) {
+			t = n->accepted_usec + AUTH_TIMEOUT_USEC;
+			if (next == 0 || t < next)
+				next = t;
+		}
+	return next;
+}
+
+/*
+ * TIMER_HOUSEKEEPING fired: end what has waited too long. It is a one-shot
+ * armed for the earliest deadline (ws_deadlines_arm()), not a tick.
+ */
 void
 clients_housekeeping(struct ws_server *srv)
 {

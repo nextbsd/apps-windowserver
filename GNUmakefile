@@ -41,7 +41,9 @@ PREFSDIR	?= /System/Library/Preferences
 # NextBSD's Mach and bootstrap libraries live in /usr/lib/system.
 SYSLIBDIR	?= /usr/lib/system
 MACH_LIBS	= -L$(SYSLIBDIR) -llaunch -lsystem_kernel -Wl,-rpath,$(SYSLIBDIR)
-# The server waits for its display by IOKit notification (server/fbwait.c):
+# The server waits for its display by IOKit notification (server/fbwait.c),
+# and follows display sleep and the console user by notification
+# (server/events.c, libnotify and SystemConfiguration):
 # libIOKit and CoreFoundation from /usr/lib/system, libdispatch for the
 # notification queue.
 IOKIT_LIBS	= -L$(SYSLIBDIR) -lIOKit -lCoreFoundation -lsystem_dispatch
@@ -92,10 +94,11 @@ $(B)/server/%.o: server/%.c server/server.h $(HEADERS)
 
 # NextBSD's CoreFoundation headers declare block-taking functions.
 $(B)/server/fbwait.o: CFLAGS += -fblocks
+$(B)/server/events.o: CFLAGS += -fblocks	# CF headers; no block literals
 
 $(B)/WindowServer: $(SERVER_OBJS)
 	$(CC) $(LDFLAGS) -pthread -o $@ $(SERVER_OBJS) $(PKG_LIBS) $(MACH_LIBS) \
-	    $(IOKIT_LIBS) -lnotify -lm
+	    $(IOKIT_LIBS) -lSystemConfiguration -lnotify -lm
 
 $(B)/lib/%.o: lib/%.c $(HEADERS)
 	@mkdir -p $(dir $@)

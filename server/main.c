@@ -60,6 +60,30 @@ ws_timer_set(struct ws_server *srv, int ident, int ms, bool oneshot)
 		ws_warn("kevent timer: %s", strerror(errno));
 }
 
+/*
+ * Arm TIMER_HOUSEKEEPING for the earliest pending deadline -- a socket
+ * that hasn't authenticated, a consent request with no answer -- or cancel
+ * it when nothing is pending. Called whenever one is created and after the
+ * timer fires; a deadline met early just finds nothing when it fires.
+ */
+void
+ws_deadlines_arm(struct ws_server *srv)
+{
+	uint64_t next, c, now;
+
+	next = clients_next_deadline(srv);
+	c = capture_next_deadline(srv);
+	if (c != 0 && (next == 0 || c < next))
+		next = c;
+	if (next == 0) {
+		ws_timer_cancel(srv, TIMER_HOUSEKEEPING);
+		return;
+	}
+	now = ws_now_usec();
+	ws_timer_set(srv, TIMER_HOUSEKEEPING,
+	    next > now ? (int)((next - now) / 1000) + 1 : 1, true);
+}
+
 void
 ws_timer_cancel(struct ws_server *srv, int ident)
 {
@@ -121,14 +145,17 @@ handle_kevent(struct ws_server *srv, struct kevent *kev)
 		handle_signal(srv, (int)kev->ident);
 		return;
 	}
+	if (ws_events_handle(srv, kev))
+		return;
 	if (kev->filter == EVFILT_TIMER) {
 		if (kev->ident == TIMER_REPEAT)
 			keyboard_repeat_fire(srv);
 		else if (kev->ident == TIMER_HOUSEKEEPING) {
 			clients_housekeeping(srv);
-			settings_housekeeping(srv);
-			display_housekeeping(srv);
+			ws_deadlines_arm(srv);
 		}
+		else if (kev->ident == TIMER_NIGHT_SHIFT)
+			display_night_shift(srv);
 		else if (kev->ident == TIMER_DISPLAY_REVERT)
 			display_revert_fire(srv);
 		else if (kev->ident == TIMER_MENU_BAR)
@@ -226,7 +253,6 @@ main(int argc, char **argv)
 	srv->keymap_fd = -1;
 	srv->next_client_id = 1;
 	srv->display_status_seen = -1;
-	srv->display_status_token = -2;
 	srv->next_window_id = 1;
 
 	while ((ch = getopt_long(argc, argv, "vh", longopts, NULL)) != -1) {
@@ -340,7 +366,13 @@ main(int argc, char **argv)
 		goto out;
 	if (!srv->headless && drm_start(srv) < 0)
 		goto out;
-	ws_timer_set(srv, TIMER_HOUSEKEEPING, 2000, false);
+	/* No housekeeping tick (#1116): state changes arrive as
+	   notifications, deadlines as one-shot timers. */
+	ws_events_start(srv);
+	display_status_start(srv);
+	settings_start(srv);
+	display_night_shift(srv);
+	ws_deadlines_arm(srv);
 	ws_info("ready: %ux%u, service %s", srv->width, srv->height,
 	    srv->cfg.service_name);
 

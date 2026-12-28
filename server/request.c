@@ -138,6 +138,7 @@ handle_hello(struct ws_server *srv, struct ws_mach_item *item)
 	    sizeof(c->app_name));
 	c->next = srv->clients;
 	srv->clients = c;
+	ws_deadlines_arm(srv);	/* its auth deadline */
 
 	memset(&r, 0, sizeof(r));
 	r.seq = m->hdr.seq;

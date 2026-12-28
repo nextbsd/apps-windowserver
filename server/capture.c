@@ -1007,6 +1007,7 @@ capture_start(struct ws_server *srv, struct ws_client *c,
 		s->state = WS_CAPTURE_PENDING;
 		s->request = ++srv->next_consent_request;
 		s->pending_usec = ws_now_usec();
+		ws_deadlines_arm(srv);
 		*reply_flags = WS_CAPTURE_ASKING;
 		if (srv->capture_agent == NULL)
 			*reply_flags |= WS_CAPTURE_NO_AGENT;
@@ -1233,6 +1234,8 @@ capture_client_gone(struct ws_server *srv, struct ws_client *c)
 
 	if (srv->capture_agent == c) {
 		srv->capture_agent = NULL;
+		/* pending requests now time out sooner */
+		ws_deadlines_arm(srv);
 		ws_info("capture: the consent agent went away");
 		/* the next agent asks again */
 		for (s = srv->captures; s != NULL; s = s->next)
@@ -1260,8 +1263,30 @@ capture_client_gone(struct ws_server *srv, struct ws_client *c)
 		capture_changed(srv);
 }
 
+/* The earliest moment a pending consent request times out; 0 if none. */
+uint64_t
+capture_next_deadline(struct ws_server *srv)
+{
+	struct ws_capture *s;
+	uint64_t next = 0, t;
+	bool no_agent = srv->capture_agent == NULL ||
+	    srv->capture_agent->sock < 0;
+
+	for (s = srv->captures; s != NULL; s = s->next) {
+		if (s->state != WS_CAPTURE_PENDING)
+			continue;
+		t = s->pending_usec + (uint64_t)(no_agent ?
+		    WS_CAPTURE_AGENT_TIMEOUT : WS_CAPTURE_CONSENT_TIMEOUT) *
+		    1000000;
+		if (next == 0 || t < next)
+			next = t;
+	}
+	return next;
+}
+
 /*
- * Every 2 s: nobody answers forever. With no consent agent connected a
+ * A consent deadline passed (TIMER_HOUSEKEEPING, armed by
+ * ws_deadlines_arm()): nobody answers forever. With no consent agent connected a
  * stream gives up sooner, and says why: the agent is missing or didn't
  * start.
  */
