@@ -6,7 +6,7 @@
  *
  * At boot launchd starts WindowServer before kextd has loaded the GPU kext
  * (VideoCore6KMS on a Pi 500+ comes about 10 s later). WindowServer must
- * not take the VT before there is a display to draw on: taking it and then
+ * not take the screen before there is a display to draw on: taking it and then
  * exiting would end the boot splash and leave the text console on screen
  * (nextbsd/nextbsd#542).
  *

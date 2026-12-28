@@ -370,7 +370,6 @@ enum ws_src_type {
 	SRC_CLIENT,
 	SRC_INPUT,
 	SRC_DRM,
-	SRC_TTY,
 	SRC_HOTPLUG,
 };
 
@@ -888,7 +887,7 @@ struct ws_server {
 	void		*renderer_data;
 	bool		present_pending;	/* waiting for page flip */
 	uint64_t	presented_usec;		/* ws_now_usec() of the last flip */
-	bool		display_active;		/* we own the VT and DRM master */
+	bool		display_active;		/* we are DRM master */
 	/* E93: the first real frame is on the screen. Until then nothing
 	   is presented and the boot splash stays (compositor.c). */
 	bool		screen_shown;
@@ -1077,11 +1076,6 @@ struct ws_server {
 	struct libinput	*libinput;
 	struct udev	*udev;
 	struct ws_input_device *input_devices;
-
-	/* VT (vt.c) */
-	int		tty_fd;
-	int		vt_num;		/* the VT that was active at start */
-	bool		vt_setup;
 
 	/* privileges */
 	uid_t		run_uid;
@@ -1540,13 +1534,6 @@ int	drm_start(struct ws_server *srv);
 void	drm_readable(struct ws_server *srv);
 void	drm_hotplug_readable(struct ws_server *srv);
 extern const struct ws_output_ops drm_output_ops;
-
-/* ---- vt.c ---- */
-int	vt_open(struct ws_server *srv);
-void	vt_close(struct ws_server *srv);
-void	vt_signal(struct ws_server *srv);
-void	vt_drain(struct ws_server *srv);
-void	vt_install_crash_handlers(struct ws_server *srv);
 
 /* ---- input.c ---- */
 int	input_open(struct ws_server *srv);

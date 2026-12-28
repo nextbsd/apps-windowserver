@@ -52,7 +52,7 @@ The client library is a plain C library with no dependencies beyond libc and Nex
 
 ## Status
 
-Phase 1, the software path, is written. The server, the client library and two test tools build, and the headless test passes on the arm64 VM. The DRM, VT and libinput code builds but hasn't run on real hardware yet. There is no GNUstep backend yet, so no real apps can use it. This is still a proof of concept.
+Phase 1, the software path, is written. The server, the client library and two test tools build, and the headless test passes on the arm64 VM. The DRM and libinput code builds but hasn't run on real hardware yet. There is no GNUstep backend yet, so no real apps can use it. This is still a proof of concept.
 
 What works, tested headless:
 
@@ -77,7 +77,7 @@ What works, tested headless:
 Written but only compiled:
 
 - DRM/KMS output. It picks the card that has a connected display and drives every connected display on a CRTC of its own at its preferred mode (or the one chosen), with two dumb buffers and page flips (or `drmModeSetCrtc` if flips fail), and the hardware cursor on each, with a software cursor as fallback. It waits for its display, and notices displays plugged in or out, through IOKit notifications on the card's `IOFramebuffer` registry entry. Nothing is polled.
-- VT handling: no VT switching. The server takes over the VT that is on screen when it starts, puts it in `KD_GRAPHICS` and `K_RAW` with a raw termios, and locks switching with `VT_LOCKSWITCH`, so Ctrl+Alt+F*n* and `vidcontrol -s` can't take the screen away. It refuses to start if that VT is already in graphics mode or controlled by another process (Xorg, or another WindowServer). On exit, `SIGTERM`/`SIGINT` or a crash it unlocks switching, gives the same VT back its VT mode, `KD_TEXT`, keyboard mode and termios, and drops DRM master, so the console comes back as it was.
+- No VT, as on XNU. The server owns the screen by being DRM master on the card, and opens no `/dev/ttyv*`. When it becomes master, the kernel console releases the screen (`kPEReleaseScreen`): it stops drawing and leaves the pixels alone. When master is dropped or the card is closed, which covers an exit, a crash and `SIGKILL`, the console gets `kPEAcquireScreen` and the text console comes back (nextbsd/nextbsd#1073). A second server, or Xorg, can't become master while one runs. Input comes from libinput.
 - libinput on seat0 through the IOKit libudev, with xkbcommon (`evdev` rules), relative and absolute pointers, wheel and touchpad scrolling, and the touchpad settings in [Touchpad](#touchpad). Power and sleep keys are logged, never typed.
 - Dropping from root to `_windowserver` after the devices are open.
 
@@ -140,7 +140,7 @@ Don't do this while Xorg is running: X owns the display. Log in on the text cons
 ws-session --server build/WindowServer
 ```
 
-`ws-session` loads a temporary launchd job for the server, so its Mach service is in the system bootstrap where every user's apps can find it, and stops it on Ctrl-C. The server takes over the VT that is on screen, the one you typed the command on, and VT switching stays locked while it runs. `Ctrl+Alt+Backspace` stops the server (the `AllowTerminate` default) and gives that console back as it was. From SSH, `ws-session stop` or `kill` (`SIGTERM`, not `SIGKILL`: a killed server can't restore the console) do the same. It only starts the server. A full desktop on it (gpbs, gdnc, the Dock, Workspace) comes from [loginwindow](https://github.com/nextbsd/apps-loginwindow)'s session.
+`ws-session` loads a temporary launchd job for the server, so its Mach service is in the system bootstrap where every user's apps can find it, and stops it on Ctrl-C. The server takes the screen from the kernel console by becoming DRM master. `Ctrl+Alt+Backspace` stops the server (the `AllowTerminate` default) and the console comes back. From SSH, `ws-session stop` or `kill` do the same; even a `SIGKILL` gives the console back, since the kernel takes the screen back when the card is closed. It only starts the server. A full desktop on it (gpbs, gdnc, the Dock, Workspace) comes from [loginwindow](https://github.com/nextbsd/apps-loginwindow)'s session.
 
 You can also start `WindowServer` directly. That works too, but launchd then registers the Mach service in your own login's bootstrap, so only your own processes can find it.
 

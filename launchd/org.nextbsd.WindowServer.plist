@@ -9,8 +9,10 @@
   graphical login enables it with "launchctl load -w" (pkgdemon/
   nextbsd-gnustep enable-loginwindow.sh); "launchctl unload -w" disables
   it again. Once loaded it starts at once and KeepAlive restarts it if it
-  exits. The server starts as root, opens the display, VT and input
-  devices, and then drops to _windowserver.
+  exits. The server starts as root, opens the display and input
+  devices, and then drops to _windowserver. It has no VT: the screen is
+  its while it is DRM master, and the kernel console takes it back when
+  master is dropped or the server dies.
 -->
 <plist version="1.0">
 <dict>
