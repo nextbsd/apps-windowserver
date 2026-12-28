@@ -21,6 +21,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <WindowServer/WindowServer.h>
 
@@ -48,6 +49,8 @@ usage(void)
 	    "       wsctl screen watch [SECONDS] (print screen and usable-area\n"
 	    "                                changes)\n"
 	    "       wsctl sync\n"
+	    "       wsctl console release SECONDS (root: the text console\n"
+	    "                                has the screen for SECONDS)\n"
 	    "       wsctl menubar HEIGHT [SECONDS] [inactive]\n"
 	    "                                (an app with a menu bar HEIGHT\n"
 	    "                                pixels high, active unless\n"
@@ -1382,6 +1385,15 @@ main(int argc, char **argv)
 			r = ws_inject_hold(c, 0);
 	} else if (strcmp(cmd, "sync") == 0) {
 		r = ws_sync(c);
+	} else if (strcmp(cmd, "console") == 0) {
+		/* the screen comes back when this connection goes, too */
+		if (argc < 4 || strcmp(argv[2], "release") != 0)
+			usage();
+		r = ws_console_release(c);
+		if (r == 0) {
+			sleep((unsigned)atoi(argv[3]));
+			r = ws_console_acquire(c);
+		}
 	} else if (strcmp(cmd, "settings") == 0) {
 		r = settings_cmd(c, argc, argv);
 		if (r == 2) {		/* it said what failed */

@@ -629,6 +629,15 @@ int		 ws_settings_load_file(ws_connection_t *conn, const char *path,
     uint32_t flags, char *failed_key, size_t failed_len);
 int		 ws_user_settings_path(char *buf, size_t len);
 int		 ws_set_keyboard_layout(ws_connection_t *conn, uint32_t index);
+
+/*
+ * The screen for the text console (WS_MSG_CONSOLE, "Giving the screen to
+ * the console" in WSProtocol.h): root's WS_CONNECT_CONTROL connections
+ * only. ws_console_release() gives the screen to the kernel console
+ * until ws_console_acquire(), or until this connection goes away.
+ */
+int		 ws_console_release(ws_connection_t *conn);
+int		 ws_console_acquire(ws_connection_t *conn);
 int		 ws_list_keyboard_layouts(ws_connection_t *conn,
     void (*fn)(const ws_event_keyboard_layout_t *layout, void *ctx),
     void *ctx);

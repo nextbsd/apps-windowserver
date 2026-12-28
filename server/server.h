@@ -650,6 +650,11 @@ struct ws_output_ops {
 	/* Night Shift: scale d's red, green and blue (0..1) */
 	void	(*gamma)(struct ws_server *srv, struct ws_display *d,
 		    double r, double g, double b);
+	/* >console (console.c): give the screen to the kernel console
+	 * (drop DRM master), take it back (become master, redraw).
+	 * Return 0 or an errno. */
+	int	(*release_screen)(struct ws_server *srv);
+	int	(*acquire_screen)(struct ws_server *srv);
 };
 
 /* ---- renderers ---- */
@@ -854,6 +859,11 @@ struct ws_server {
 	   comes */
 	bool		displays_asleep;
 	int		display_status_seen;	/* its last state, -1 = none */
+	/* >console (console.c): the screen is the kernel console's until
+	   console_owner asks for it back or goes away */
+	bool		console_released;
+	struct ws_client *console_owner;
+	bool		console_hotplug;	/* a connector changed meanwhile */
 	bool		started;	/* the compositor has images: display
 					   changes go all the way */
 	char		arrangement[512]; /* the display set's key in the
@@ -1534,6 +1544,11 @@ int	drm_start(struct ws_server *srv);
 void	drm_readable(struct ws_server *srv);
 void	drm_hotplug_readable(struct ws_server *srv);
 extern const struct ws_output_ops drm_output_ops;
+
+/* ---- console.c ---- */
+int	console_release(struct ws_server *srv, struct ws_client *c);
+int	console_acquire(struct ws_server *srv);
+void	console_client_gone(struct ws_server *srv, struct ws_client *c);
 
 /* ---- input.c ---- */
 int	input_open(struct ws_server *srv);

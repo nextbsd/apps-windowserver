@@ -512,6 +512,10 @@ hotplug(struct ws_server *srv)
 {
 	if (drm.fd < 0)
 		return;
+	if (srv->console_released) {
+		srv->console_hotplug = true;	/* console_acquire() */
+		return;
+	}
 	if (!probe(srv, true))
 		return;
 	ws_info("displays changed: %u connected", srv->ndisplays);
@@ -1330,6 +1334,81 @@ drm_shutdown(struct ws_server *srv)
 	drm.fd = -1;
 }
 
+/* ---- >console (console.c): the screen to the kernel console and back ---- */
+
+/*
+ * Finish the frame in flight, put each display's CRTC back as the
+ * console had it, and drop DRM master: the kernel console takes the
+ * screen (kPEAcquireScreen, nextbsd/nextbsd#1073). The buffers stay, so
+ * taking it back is a modeset with the next frame.
+ */
+static int
+drm_release_screen(struct ws_server *srv)
+{
+	struct ws_display *d;
+	struct drm_output *o;
+	unsigned i;
+
+	if (srv->present_pending) {
+		drm_wait_present(srv);
+		if (srv->present_pending)
+			compositor_present_done(srv);
+	}
+	drm_cursor_hide(srv);
+	for (i = 0; i < srv->ndisplays; i++) {
+		d = srv->displays[i];
+		o = OUT(d);
+		if (o == NULL || o->crtc_id == 0)
+			continue;
+		if (o->saved_crtc != NULL && o->saved_crtc->buffer_id != 0)
+			drmModeSetCrtc(drm.fd, o->saved_crtc->crtc_id,
+			    o->saved_crtc->buffer_id, o->saved_crtc->x,
+			    o->saved_crtc->y, &o->connector_id, 1,
+			    &o->saved_crtc->mode);
+		o->mode_set = false;
+		o->cursor_shown = false;
+		d->flip_pending = false;
+	}
+	if (drmDropMaster(drm.fd) != 0)
+		return errno != 0 ? errno : EIO;
+	return 0;
+}
+
+/*
+ * Become master again (the kernel console lets go, kPEReleaseScreen).
+ * The next frame sets each display's mode; a connector change that came
+ * meanwhile is handled now.
+ */
+static int
+drm_acquire_screen(struct ws_server *srv)
+{
+	struct ws_display *d;
+	struct drm_output *o;
+	unsigned i;
+
+	if (drmSetMaster(drm.fd) != 0 && !drmIsMaster(drm.fd))
+		return errno != 0 ? errno : EACCES;
+	for (i = 0; i < srv->ndisplays; i++) {
+		d = srv->displays[i];
+		o = OUT(d);
+		if (o == NULL || o->crtc_id == 0)
+			continue;
+		/* what the console shows now, for the exit */
+		if (o->saved_crtc != NULL)
+			drmModeFreeCrtc(o->saved_crtc);
+		o->saved_crtc = drmModeGetCrtc(drm.fd, o->crtc_id);
+		o->mode_set = false;
+		o->flip_ok = true;
+	}
+	if (srv->console_hotplug) {
+		srv->console_hotplug = false;
+		srv->console_released = false;	/* so hotplug() runs */
+		hotplug(srv);
+		srv->console_released = true;	/* console_acquire clears it */
+	}
+	return 0;
+}
+
 const struct ws_output_ops drm_output_ops = {
 	.name = "drm",
 	.present = drm_present,
@@ -1337,6 +1416,8 @@ const struct ws_output_ops drm_output_ops = {
 	.cursor_move = drm_cursor_move,
 	.cursor_hide = drm_cursor_hide,
 	.shutdown = drm_shutdown,
+	.release_screen = drm_release_screen,
+	.acquire_screen = drm_acquire_screen,
 	.wait_present = drm_wait_present,
 	.take_screen = drm_take_screen,
 	.display_on = drm_display_on,

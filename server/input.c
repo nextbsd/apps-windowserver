@@ -475,6 +475,11 @@ input_readable(struct ws_server *srv)
 	if (libinput_dispatch(srv->libinput) != 0)
 		ws_warn("libinput_dispatch failed");
 	while ((ev = libinput_get_event(srv->libinput)) != NULL) {
+		/* >console: the keys are the text console's (console.c) */
+		if (srv->console_released) {
+			libinput_event_destroy(ev);
+			continue;
+		}
 		switch (libinput_event_get_type(ev)) {
 		case LIBINPUT_EVENT_DEVICE_ADDED:
 		case LIBINPUT_EVENT_DEVICE_REMOVED:

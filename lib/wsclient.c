@@ -2276,6 +2276,29 @@ ws_set_keyboard_layout(ws_connection_t *c, uint32_t index)
 	return send_rpc(c, &m.hdr, NULL);
 }
 
+static int
+console_request(ws_connection_t *c, int32_t what)
+{
+	ws_req_int_t m;
+
+	req_init(c, &m.hdr, WS_MSG_CONSOLE, sizeof(m), 0);
+	m.value = what;
+	m.reserved = 0;
+	return send_rpc(c, &m.hdr, NULL);
+}
+
+WS_API int
+ws_console_release(ws_connection_t *c)
+{
+	return console_request(c, WS_CONSOLE_RELEASE);
+}
+
+WS_API int
+ws_console_acquire(ws_connection_t *c)
+{
+	return console_request(c, WS_CONSOLE_ACQUIRE);
+}
+
 struct layout_cb {
 	void	(*fn)(const ws_event_keyboard_layout_t *, void *);
 	void	*ctx;

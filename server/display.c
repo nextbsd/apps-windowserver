@@ -2498,6 +2498,8 @@ display_sleep(struct ws_server *srv, bool asleep)
 
 	if (asleep == srv->displays_asleep)
 		return;
+	if (srv->console_released)
+		return;		/* the console's screen: console.c */
 	if (asleep && srv->present_pending && srv->output != NULL &&
 	    srv->output->wait_present != NULL)
 		srv->output->wait_present(srv);
