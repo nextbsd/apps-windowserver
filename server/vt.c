@@ -53,18 +53,29 @@ static struct {
 	bool		have_kbmode;
 	bool		have_vtmode;
 	bool		locked;
+	char		path[32];	/* /dev/ttyvN, to reopen */
 } vt_saved = { .fd = -1 };
 
-/* Only async-signal-safe calls (ioctl, tcsetattr): the crash handler
- * uses it too. */
-static void
+/*
+ * Only async-signal-safe calls (ioctl, tcsetattr, open, close): the crash
+ * handler uses it too. True if the VT had to be opened again: something
+ * revoke()d it while the server held it (a getty started on it does), and
+ * every ioctl on the old descriptor fails. Without the new descriptor the
+ * VT would stay in KD_GRAPHICS and VT_PROCESS, and no WindowServer could
+ * take it again until the next boot.
+ */
+static bool
 vt_restore(void)
 {
 	struct vt_mode vm;
-	int fd = vt_saved.fd, lock = VT_LOCK_OFF;
+	int fd = vt_saved.fd, lock = VT_LOCK_OFF, m, again = -1;
 
 	if (fd < 0)
-		return;
+		return false;
+	if (ioctl(fd, KDGETMODE, &m) < 0 && vt_saved.path[0] != '\0' &&
+	    (again = open(vt_saved.path, O_RDWR | O_CLOEXEC | O_NOCTTY |
+	    O_NONBLOCK)) >= 0)
+		fd = again;
 	if (vt_saved.locked)
 		ioctl(fd, VT_LOCKSWITCH, &lock);
 	vt_saved.locked = false;
@@ -79,6 +90,9 @@ vt_restore(void)
 	if (vt_saved.have_vtmode)
 		vm = vt_saved.vtmode;
 	ioctl(fd, VT_SETMODE, &vm);
+	if (again >= 0)
+		close(again);
+	return again >= 0;
 }
 
 static void
@@ -164,6 +178,7 @@ vt_open(struct ws_server *srv)
 	if (ioctl(srv->tty_fd, KDGKBMODE, &vt_saved.kbmode) == 0)
 		vt_saved.have_kbmode = true;
 	vt_saved.fd = srv->tty_fd;
+	strlcpy(vt_saved.path, path, sizeof(vt_saved.path));
 
 	memset(&vm, 0, sizeof(vm));
 	vm.mode = VT_PROCESS;
@@ -247,7 +262,10 @@ vt_close(struct ws_server *srv)
 {
 	if (!srv->vt_setup)
 		return;
-	vt_restore();
+	if (vt_restore())
+		ws_warn("VT %d was revoked while WindowServer held it (a getty "
+		    "started on it?); given back through a new descriptor",
+		    srv->vt_num);
 	close(srv->tty_fd);
 	srv->tty_fd = -1;
 	vt_saved.fd = -1;
