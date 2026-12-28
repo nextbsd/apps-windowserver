@@ -14,6 +14,13 @@
  * again. The connection that gave the screen away asks for it back, and
  * if it goes away first (loginwindow crashed or was stopped) the screen
  * comes back anyway, so the console can't keep it by accident.
+ *
+ * Threads: drm_open() opens the card on the main thread, and requests are
+ * handled on the main thread too (mach.c only queues them). That matters:
+ * once WindowServer runs as _windowserver, our drm-kmod lets a process
+ * that was master SET_MASTER again only from the thread that opened the
+ * card (nextbsd/nextbsd#1132). So drop and set master only from here,
+ * never from a dispatch queue or the Mach thread.
  */
 
 #include <sys/types.h>
